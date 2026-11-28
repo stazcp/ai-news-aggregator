@@ -3,6 +3,8 @@ import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 import { computeKeywordScore, TOPIC_KEYWORDS } from '../topics'
 import { ENV_DEFAULTS, envInt } from '@/lib/config/env'
+import { shouldPersistSummaryToCache } from '@/lib/ai/summaryCache'
+import { sliceWholeCodePoints } from './codePoints'
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -138,6 +140,39 @@ export interface CategorySummaryPayload {
   id: string
   content: string
   articleCount: number
+}
+
+const CARD_SUMMARY_MAX_CHARS = 240
+
+/**
+ * Cuts `text` to at most `max` UTF-16 units at a word boundary, adding "…"
+ * when cut. Never splits a surrogate pair (an emoji straddling the cut).
+ */
+export function clipAtWord(text: string, max: number): string {
+  if (text.length <= max) return text
+  const cut = sliceWholeCodePoints(text, 0, max - 1)
+  const space = cut.lastIndexOf(' ')
+  // Bounded input (< max chars), so the trailing-punctuation trim is cheap.
+  const head = (space > max * 0.5 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '')
+  return `${head}…`
+}
+
+/**
+ * The text a collapsed story card shows, with no LLM call: the stored short
+ * summary, else the stored long summary (failure sentinels and the
+ * joined-headline rate-limit filler excluded), clipped. '' when neither exists.
+ */
+export function getCardSummary(cluster: StoryCluster): string {
+  const short = typeof cluster.shortSummary === 'string' ? cluster.shortSummary.trim() : ''
+  if (short) return clipAtWord(short, CARD_SUMMARY_MAX_CHARS)
+  const long = typeof cluster.summary === 'string' ? cluster.summary.replace(/\s+/g, ' ').trim() : ''
+  if (isUsableClusterSummary(long)) return clipAtWord(long, CARD_SUMMARY_MAX_CHARS)
+  return ''
+}
+
+/** A stored cluster summary worth showing: not a sentinel, not " • "-joined headlines. */
+export function isUsableClusterSummary(summary: unknown): summary is string {
+  return typeof summary === 'string' && shouldPersistSummaryToCache(summary) && !summary.includes(' • ')
 }
 
 export interface CategoryDigest {

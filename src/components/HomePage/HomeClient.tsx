@@ -135,6 +135,7 @@ export default function HomeClient({ initialData }: HomeClientProps) {
           clusters={filtered.clusters}
           isSummaryOpen={isSummaryOpen}
           onClose={handleCloseSummary}
+          dailyDigest={data.dailyDigest}
         />
 
         <NewsList storyClusters={filtered.clusters} />

@@ -6,8 +6,7 @@ import ClusterExpandedContent from './ClusterExpandedContent'
 import { Badge, Card, CardContent, CardHeader, CardTitle } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import NextImage from 'next/image'
-import { useLazySummary } from '@/hooks/useLazySummary'
-import { formatPublishedLabel } from '@/lib/utils'
+import { formatPublishedLabel, getCardSummary } from '@/lib/utils'
 import { ENV_DEFAULTS, envNumber } from '@/lib/config/env'
 
 interface StoryClusterCardProps {
@@ -90,22 +89,24 @@ export default function StoryClusterCard({
     </Button>
   ) : null
 
-  // Short summary for collapsed state (lazy-loaded)
-  const { elementRef: shortRef, summary: shortSummary } = useLazySummary({
-    cluster,
-    variant: 'cluster',
-    length: 'short',
-    disabled: false,
-    eager: isFirst,
-  })
+  // One-line card text from the server-provided data — never an LLM call, so
+  // rendering (or being the first card) costs nothing.
+  const cardSummary = useMemo(
+    () => getCardSummary(cluster),
+    [cluster.shortSummary, cluster.summary, cluster.articles]
+  )
+  // The expanded header shows only the stored one-liner: the long summary is
+  // already in the body below, so it must not be repeated here.
+  const headerSummary =
+    typeof cluster.shortSummary === 'string' ? cluster.shortSummary.trim() : ''
 
   // Early return after all hooks
   if (sourceCount === 0) return null
 
-  const collapsedContent = (
+  // No image and no summary: render nothing rather than an empty padded band.
+  const collapsedContent = !heroImage && !cardSummary ? null : (
     <CardContent className="p-0">
       <div
-        ref={shortRef}
         className={`flex flex-col gap-3 p-3 ${
           heroImage ? 'sm:flex-row sm:items-center sm:gap-4 ' : ''
         }`}
@@ -128,9 +129,9 @@ export default function StoryClusterCard({
           </div>
         )}
         <div className="flex flex-1 flex-col gap-2">
-          {shortSummary && (
+          {cardSummary && (
             <p className="text-[13px] md:text-sm text-foreground/90 line-clamp-3 md:line-clamp-4">
-              {shortSummary}
+              {cardSummary}
             </p>
           )}
         </div>
@@ -144,6 +145,9 @@ export default function StoryClusterCard({
         cluster={cluster}
         relatedClusters={relatedClusters}
         onRelatedClick={onRelatedClick}
+        // The first card opens on load, not by the reader: it never fetches a
+        // live summary. A reader-expanded card still generates one if needed.
+        autoSummarize={!isFirst}
       />
     </CardContent>
   )
@@ -203,8 +207,8 @@ export default function StoryClusterCard({
                 {cluster.clusterTitle}
               </CardTitle>
               {isExpanded ? (
-                shortSummary ? (
-                  <p className="text-sm text-muted-foreground line-clamp-2">{shortSummary}</p>
+                headerSummary ? (
+                  <p className="text-sm text-muted-foreground line-clamp-2">{headerSummary}</p>
                 ) : (
                   clusterMeta
                 )

@@ -19,6 +19,8 @@ export interface HomepageData {
   rateLimitMessage: string | null
   topics: string[]
   lastUpdated: string
+  /** Stored whole-day digest JSON for the default "Summary of the Day" (DB path only). */
+  dailyDigest?: string
 }
 
 /**

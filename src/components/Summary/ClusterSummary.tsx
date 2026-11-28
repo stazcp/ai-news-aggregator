@@ -2,19 +2,29 @@ import { CategorySummaryContentSkeleton } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { useLazySummary } from '@/hooks/useLazySummary'
 import { StoryCluster } from '@/types'
+import { isUsableClusterSummary } from '@/lib/utils'
 import { SummaryBase } from './SummaryBase'
 
 interface ClusterSummaryProps {
   cluster: StoryCluster
   eager?: boolean
+  /** Never fetch; show any usable stored summary (any length), else the headline list. */
+  disabled?: boolean
 }
 
-export default function ClusterSummary({ cluster, eager = false }: ClusterSummaryProps) {
+export default function ClusterSummary({
+  cluster,
+  eager = false,
+  disabled = false,
+}: ClusterSummaryProps) {
   const { elementRef, isIntersecting, summary, isLoading, error, handleRetry, topicMatches } =
     useLazySummary({
       cluster,
       eager,
       variant: 'cluster',
+      disabled,
+      initialSummary:
+        disabled && isUsableClusterSummary(cluster.summary) ? cluster.summary : undefined,
     })
 
   const headerBadge = (

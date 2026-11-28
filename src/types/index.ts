@@ -29,6 +29,8 @@ export interface StoryCluster {
   clusterTitle: string
   articleIds: string[]
   summary?: string
+  // Stored one-sentence card summary (batch job); absent on older rows
+  shortSummary?: string
   articles?: Article[]
   imageUrls?: string[]
   // Optional, topic-aware summary data provided by parent for client summary generation

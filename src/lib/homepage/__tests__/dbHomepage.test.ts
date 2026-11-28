@@ -329,6 +329,29 @@ describe('getHomepageDataFromDb', () => {
   })
 })
 
+describe('stored short summaries', () => {
+  it('passes the stored short summary through to the cluster', async () => {
+    clusterRows[0].short_summary = 'Chip export rules tightened this week.'
+
+    const result = await getHomepageDataFromDb()
+
+    const story = result!.storyClusters.find((c) => c.id === 'st-2')!
+    expect(story.shortSummary).toBe('Chip export rules tightened this week.')
+  })
+
+  it('selects short_summary via to_jsonb ->> and leaves shortSummary unset when the row has none', async () => {
+    // Against a mock this only pins the query shape: to_jsonb(...) ->> yields
+    // NULL rather than an error when migration 005 has not been applied.
+    const result = await getHomepageDataFromDb()
+
+    const query = (mockSql.mock.calls as unknown as [TemplateStringsArray][])
+      .map(([strings]) => strings.join(' '))
+      .find((q) => q.includes('FROM story_clusters') && q.includes('image_urls'))!
+    expect(query).toContain("to_jsonb(story_clusters) ->> 'short_summary'")
+    expect(result!.storyClusters.every((c) => c.shortSummary === undefined)).toBe(true)
+  })
+})
+
 describe('category digest seeding', () => {
   const digest = { lede: 'Chips and money set the tone.', takeaways: ['Chips.', 'Money.'] }
 
@@ -355,6 +378,25 @@ describe('category digest seeding', () => {
       JSON.stringify(digest),
       3600
     )
+  })
+
+  it("serves the stored 'trending' digest as the default Summary of the Day", async () => {
+    digestRows = [
+      { category: 'Technology', digest_date: TODAY_UTC, digest: { lede: 'Tech.', takeaways: [] } },
+      { category: 'trending', digest_date: TODAY_UTC, digest },
+    ]
+
+    const result = await getHomepageDataFromDb()
+
+    expect(result!.dailyDigest).toBe(JSON.stringify(digest))
+  })
+
+  it('leaves dailyDigest unset when only topic digests exist', async () => {
+    digestRows = [{ category: 'Technology', digest_date: TODAY_UTC, digest }]
+
+    const result = await getHomepageDataFromDb()
+
+    expect(result!.dailyDigest).toBeUndefined()
   })
 
   it("falls back to yesterday's digest when today's is missing", async () => {

@@ -41,6 +41,7 @@ interface ClusterRow {
   title: string
   category: string | null
   summary: string | null
+  short_summary?: string | null
   severity_level: number | null
   severity_label: string | null
   score: number | null
@@ -177,6 +178,29 @@ function resolveDigestTopic(category: string): { label: string; isTrending: bool
 }
 
 /**
+ * The whole-day digest the default "Summary of the Day" renders directly, so
+ * opening it needs no /api/summarize round trip (whose cache key is a hash of
+ * the exact article ids shown). 'trending' wins over the other aliases, then
+ * today over yesterday. Returns the digest JSON text, or undefined.
+ */
+export function pickDailyDigest(digests: DigestRow[], todayUtc: string): string | undefined {
+  const candidates = digests
+    .filter((row) => TRENDING_DIGEST_CATEGORIES.has(row.category.trim().toLowerCase()))
+    .sort(
+      (a, b) =>
+        Number(toUtcDateString(b.digest_date) === todayUtc) -
+          Number(toUtcDateString(a.digest_date) === todayUtc) ||
+        Number(b.category === 'trending') - Number(a.category === 'trending') ||
+        a.category.localeCompare(b.category)
+    )
+  for (const row of candidates) {
+    const text = typeof row.digest === 'string' ? row.digest : JSON.stringify(row.digest)
+    if (shouldPersistSummaryToCache(text)) return text
+  }
+  return undefined
+}
+
+/**
  * Seeds the summary cache CategorySummary reads through /api/summarize so persisted
  * digests render without a Groq call. Replicates the exact payload id the client
  * computes (buildCategorySummaryPayload over the same clusters and options).
@@ -260,7 +284,10 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
   }
 
   const clusterRows = (await sql`
-    SELECT id, title, category, summary, severity_level, severity_label, score, image_urls
+    -- short_summary via to_jsonb: reads NULL (not an error) while migration
+    -- 005 has not been applied, so this can deploy before the column exists.
+    SELECT id, title, category, summary, to_jsonb(story_clusters) ->> 'short_summary' AS short_summary,
+           severity_level, severity_label, score, image_urls
     FROM story_clusters
     WHERE last_seen_at > ${clusterAnchor}::timestamptz - interval '1 hour' * ${STORY_WINDOW_HOURS}
     ORDER BY score DESC NULLS LAST, last_seen_at DESC
@@ -336,6 +363,7 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
       articleIds: articles.map((a) => a.id),
       articles,
       summary: row.summary || undefined,
+      shortSummary: row.short_summary?.trim() || undefined,
       imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
       score: typeof row.score === 'number' ? row.score : undefined,
       severity:
@@ -363,22 +391,20 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
 
   const unclusteredArticles = unclusteredRows.map(mapArticleRow)
 
+  const latestDigests = pickLatestDigests(digestRows, dataDayUtc)
   const homepageData: HomepageData = {
     storyClusters: linkedClusters,
     unclusteredArticles,
     rateLimitMessage: null,
     topics: mapTrendingTopics(entityRows),
     lastUpdated: clusterAnchor,
+    dailyDigest: pickDailyDigest(latestDigests, dataDayUtc),
   }
 
   try {
     // Seed from the exact array served, so the payload id matches what the
     // client computes.
-    await seedCategoryDigestCaches(
-      linkedClusters,
-      pickLatestDigests(digestRows, dataDayUtc),
-      dataDayUtc
-    )
+    await seedCategoryDigestCaches(linkedClusters, latestDigests, dataDayUtc)
   } catch (error) {
     console.warn('⚠️ Failed to seed category digest caches from DB:', error)
   }

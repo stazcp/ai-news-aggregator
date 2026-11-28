@@ -17,6 +17,12 @@ interface UseLazySummaryArgs {
   purpose?: 'article' | 'cluster' | 'category'
   disabled?: boolean
   length?: 'short' | 'long'
+  /**
+   * Server-provided summary (e.g. the stored daily digest): returned as-is for
+   * as long as the prop holds it, never fetched and never cached, so it cannot
+   * outlive the input it came with.
+   */
+  initialSummary?: string
 }
 
 export function useLazySummary({
@@ -29,6 +35,7 @@ export function useLazySummary({
   purpose,
   disabled = false,
   length = 'long',
+  initialSummary,
 }: UseLazySummaryArgs) {
   const searchParams = useSearchParams()
   const activeTopic = (searchParams?.get('topic') || '').trim()
@@ -57,6 +64,8 @@ export function useLazySummary({
   // substitute; always allow fetching the short variant when requested.
   const hasServerSummaryForVariant =
     variant === 'cluster' && length === 'short' ? false : hasServerClusterSummary
+
+  const providedSummary = typeof initialSummary === 'string' ? stripHtml(initialSummary) : ''
 
   const [summary, setSummary] = useState<string>(
     variant === 'cluster' && hasServerSummaryForVariant ? cleanedClusterSummary : ''
@@ -111,7 +120,7 @@ export function useLazySummary({
   }, [variant, cluster, articleId, length])
 
   const enabled = useMemo(() => {
-    if (disabled) return false
+    if (disabled || providedSummary) return false
     // Allow shorter thresholds when user explicitly requests (manual mode),
     // but still require some content to avoid 400 from the API.
     const lengthOk =
@@ -124,6 +133,8 @@ export function useLazySummary({
     }
     return lengthOk && (eager || isIntersecting) && topicMatches && !hasServerSummaryForVariant
   }, [
+    disabled,
+    providedSummary,
     variant,
     cluster,
     content,
@@ -198,7 +209,7 @@ export function useLazySummary({
   return {
     elementRef,
     isIntersecting,
-    summary,
+    summary: providedSummary || summary,
     isLoading,
     error,
     handleRetry,
