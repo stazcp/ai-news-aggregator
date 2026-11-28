@@ -11,6 +11,8 @@ interface CategorySummaryProps {
   clusters: StoryCluster[]
   isSummaryOpen: boolean
   onClose: () => void
+  /** Stored whole-day digest; rendered directly for the no-topic view. */
+  dailyDigest?: string
 }
 
 export function CategorySummary({
@@ -18,6 +20,7 @@ export function CategorySummary({
   clusters,
   isSummaryOpen,
   onClose,
+  dailyDigest,
 }: CategorySummaryProps) {
   const isTrending = !topic
   const summaryTitle = isTrending ? 'Summary of the Day' : `${topic} Highlights`
@@ -62,6 +65,8 @@ export function CategorySummary({
     variant: 'article',
     mode,
     purpose: 'category',
+    // Served from the DB: opening the default digest makes no LLM call.
+    initialSummary: isTrending ? dailyDigest : undefined,
   })
 
   // Must call all hooks before any early returns
@@ -78,7 +83,12 @@ export function CategorySummary({
     return null
   }
 
-  const articleCountLabel = `${payload.articleCount} article${payload.articleCount === 1 ? '' : 's'} analyzed`
+  // A stored digest was written from the batch job's stories, not the on-screen
+  // payload, so its article count would be false: omit the label for it.
+  const isStoredDigest = isTrending && !!dailyDigest
+  const articleCountLabel = isStoredDigest
+    ? null
+    : `${payload.articleCount} article${payload.articleCount === 1 ? '' : 's'} analyzed`
 
   const errorContent = (
     <div className="inline-flex items-center gap-2">
@@ -114,7 +124,9 @@ export function CategorySummary({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <Badge variant="secondary">{summaryTitle}</Badge>
-                <span className="text-xs text-muted-foreground">{articleCountLabel}</span>
+                {articleCountLabel && (
+                  <span className="text-xs text-muted-foreground">{articleCountLabel}</span>
+                )}
               </div>
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="hidden sm:inline">AI-powered digest</span>
@@ -147,10 +159,12 @@ export function CategorySummary({
                 ))}
               </ul>
             ) : null}
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="inline-flex h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
-              <span>{articleCountLabel}</span>
-            </div>
+            {articleCountLabel && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="inline-flex h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+                <span>{articleCountLabel}</span>
+              </div>
+            )}
           </div>
         ) : null}
       </SummaryBase>

@@ -12,6 +12,8 @@ interface ClusterExpandedContentProps {
   relatedClusters?: StoryCluster[]
   onRelatedClick?: (id: string) => void
   variant?: 'card' | 'modal'
+  /** False: never fetch a live summary; show the stored one or the headline list. */
+  autoSummarize?: boolean
 }
 
 export default function ClusterExpandedContent({
@@ -19,6 +21,7 @@ export default function ClusterExpandedContent({
   relatedClusters,
   onRelatedClick,
   variant = 'card',
+  autoSummarize = true,
 }: ClusterExpandedContentProps) {
   const [hasImages, setHasImages] = useState((cluster.imageUrls?.length ?? 0) > 0)
   useEffect(() => setHasImages((cluster.imageUrls?.length ?? 0) > 0), [cluster.imageUrls])
@@ -44,7 +47,7 @@ export default function ClusterExpandedContent({
           />
         )}
         <div className="flex flex-col gap-6 lg:h-full lg:justify-between">
-          <ClusterSummary cluster={cluster} eager />
+          <ClusterSummary cluster={cluster} eager disabled={!autoSummarize} />
         </div>
       </div>
 

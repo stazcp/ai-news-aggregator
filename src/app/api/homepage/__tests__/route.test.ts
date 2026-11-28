@@ -2,12 +2,19 @@ jest.mock('../../../../lib/cache', () => ({
   getCachedData: jest.fn(),
 }))
 
+// These cases exercise the legacy cache path. Unmocked, the DB path consumed
+// the queued getCachedData values as its own memo (and read DATABASE_URL).
+jest.mock('../../../../lib/homepage/dbHomepage', () => ({
+  getCachedDbHomepage: jest.fn().mockResolvedValue(null),
+}))
+
 jest.mock('../../../../lib/homepage/backgroundRefresh', () => ({
   refreshCacheInBackground: jest.fn().mockResolvedValue(undefined),
 }))
 
 import { GET } from '../route'
 import { getCachedData } from '../../../../lib/cache'
+import { getCachedDbHomepage } from '../../../../lib/homepage/dbHomepage'
 import { refreshCacheInBackground } from '../../../../lib/homepage/backgroundRefresh'
 
 const mockGetCachedData = getCachedData as jest.MockedFunction<typeof getCachedData>
@@ -23,6 +30,7 @@ describe('/api/homepage', () => {
     process.env = { ...originalEnv }
     delete process.env.HOMEPAGE_REFRESH_MODE
     mockRefreshCacheInBackground.mockResolvedValue()
+    ;(getCachedDbHomepage as jest.Mock).mockResolvedValue(null)
     jest.spyOn(console, 'log').mockImplementation(() => {})
     jest.spyOn(console, 'warn').mockImplementation(() => {})
     jest.spyOn(console, 'error').mockImplementation(() => {})

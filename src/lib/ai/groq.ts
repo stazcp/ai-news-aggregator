@@ -3,6 +3,8 @@ import { getCachedData, setCachedData } from '@/lib/cache'
 import { shouldPersistSummaryToCache } from '@/lib/ai/summaryCache'
 import { Article, StoryCluster } from '@/types'
 import { ENV_DEFAULTS, envBool, envInt, envString } from '@/lib/config/env'
+import { clipAtWord } from '@/lib/utils'
+import { sliceWholeCodePoints } from '@/lib/utils/codePoints'
 
 // Lazy: groq-sdk throws at construction when the key is missing, which would
 // crash consumers at import time before their own no-key guards can run.
@@ -34,6 +36,49 @@ const REASONING_HEADROOM = Math.max(
   0,
   envInt('GROQ_REASONING_HEADROOM', ENV_DEFAULTS.groqReasoningHeadroom)
 )
+
+// The summary sites only need light reasoning; the gpt-oss default ("medium")
+// spends most of each call's latency on hidden reasoning. groq-sdk 0.23 does
+// not type `reasoning_effort`, but create() forwards the body verbatim, so it
+// is spread in. Other model families reject the field, so it is gated.
+function summaryReasoningParams(model: string): Record<string, string> {
+  return /^openai\/gpt-oss/.test(model) ? { reasoning_effort: 'low' } : {}
+}
+
+// Prompt input caps for live cluster summaries: a 40-article story otherwise
+// sent every member's full text on every call. The batch job passes its own,
+// larger caps.
+export const CLUSTER_PROMPT_ARTICLE_CAP = 8
+export const CLUSTER_PROMPT_CHARS = 400
+
+export interface ClusterPromptCaps {
+  articles: number
+  chars: number
+}
+
+const LIVE_PROMPT_CAPS: ClusterPromptCaps = {
+  articles: CLUSTER_PROMPT_ARTICLE_CAP,
+  chars: CLUSTER_PROMPT_CHARS,
+}
+
+function clip(text: string | undefined, max: number): string {
+  const t = (text || '').replace(/\s+/g, ' ').trim()
+  return t.length > max ? `${sliceWholeCodePoints(t, 0, max)}…` : t
+}
+
+/** The capped "sources" block shared by every cluster summary prompt. */
+export function buildClusterPromptSources(
+  articles: Article[],
+  caps: ClusterPromptCaps = LIVE_PROMPT_CAPS
+): string {
+  return articles
+    .slice(0, caps.articles)
+    .map(
+      (a) =>
+        `Source: ${a.source.name}\nTitle: ${a.title}\nSummary: ${clip(a.description, caps.chars)}\nContent: ${clip(a.content, caps.chars)}\nPublished: ${a.publishedAt}\nURL: ${a.url}\n\n`
+    )
+    .join('--- \n')
+}
 
 // ---- Groq concurrency + retry wrapper ----
 let GROQ_IN_FLIGHT = 0
@@ -153,6 +198,7 @@ export async function summarizeArticle(content: string, maxLength: number = 150)
         model: MODEL_QUALITY,
         max_completion_tokens: 100 + REASONING_HEADROOM,
         temperature: 0.3,
+        ...summaryReasoningParams(MODEL_QUALITY),
       })
     )
 
@@ -199,12 +245,7 @@ export async function summarizeCluster(
     return cachedSummary
   }
 
-  const contentToSummarize = articles
-    .map(
-      (a) =>
-        `Source: ${a.source.name}\nTitle: ${a.title}\nSummary: ${a.description || ''}\nContent: ${a.content || ''}\nPublished: ${a.publishedAt}\nURL: ${a.url}\n\n`
-    )
-    .join('--- \n')
+  const contentToSummarize = buildClusterPromptSources(articles)
 
   const prompt = `
   You are a senior news editor. Synthesize a ${isShort ? 'single-sentence' : 'single, cohesive'} summary from multiple articles covering the same event.
@@ -232,6 +273,7 @@ ${contentToSummarize}
         model: MODEL_QUALITY,
         temperature: isShort ? 0.3 : 0.4,
         max_completion_tokens: (isShort ? 90 : 320) + REASONING_HEADROOM,
+        ...summaryReasoningParams(MODEL_QUALITY),
       })
     )
 
@@ -270,6 +312,90 @@ ${contentToSummarize}
     }
     console.error('Error summarizing cluster:', error)
     return 'An error occurred while generating the cluster summary.'
+  }
+}
+
+/** Stored card line bounds: a 30-word sentence fits; under 6 words is a stub. */
+const SHORT_SUMMARY_MAX_CHARS = 240
+const SHORT_SUMMARY_MIN_WORDS = 6
+
+export interface ClusterSummaryPair {
+  long: string
+  /** One sentence; null when the model omitted it. */
+  short: string | null
+}
+
+/**
+ * Parses the {"long","short"} JSON reply of summarizeClusterWithShort. Null
+ * when the long form is missing: a truncated reply must not be persisted.
+ */
+export function parseClusterSummaryPair(text: string | undefined): ClusterSummaryPair | null {
+  if (!text) return null
+  try {
+    const parsed = JSON.parse(text) as { long?: unknown; short?: unknown }
+    const long = typeof parsed?.long === 'string' ? parsed.long.replace(/\s+/g, ' ').trim() : ''
+    if (!long) return null
+    // The prompt already asks for one sentence: re-splitting at the first ". "
+    // cut "The U.S. Senate passed..." to "The U.S.". Only normalise and bound
+    // it; a stub is dropped (NULL) so the card's fallback text applies instead.
+    const short = clipAtWord(
+      typeof parsed.short === 'string' ? parsed.short.replace(/\s+/g, ' ').trim() : '',
+      SHORT_SUMMARY_MAX_CHARS
+    )
+    return { long, short: short.split(' ').length >= SHORT_SUMMARY_MIN_WORDS ? short : null }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Batch-job variant of summarizeCluster: one call returns both the long
+ * paragraph and the one-sentence card line, so storing the short form costs
+ * no extra Groq call. Uncached (callers persist durably). Throws on rate/spend
+ * limits; returns null when the reply is unusable.
+ */
+export async function summarizeClusterWithShort(
+  articles: Article[],
+  caps: ClusterPromptCaps = LIVE_PROMPT_CAPS
+): Promise<ClusterSummaryPair | null> {
+  const prompt = `
+  You are a senior news editor. Synthesize summaries from multiple articles covering the same event.
+Return ONLY valid JSON with this shape:
+{"long": string, "short": string}
+Requirements:
+- long: one paragraph, 4–6 sentences, neutral and precise.
+- short: exactly one sentence (≈18–30 words), neutral and precise.
+- Integrate key facts that multiple sources agree on; avoid duplication.
+- Note any major disagreements or uncertainty if present.
+- Prefer numbers, timeframes, concrete details; avoid rhetoric.
+- Do not list sources; write a unified narrative.
+Here are the sources (title, brief, content, date, url):
+${buildClusterPromptSources(articles, caps)}
+  `
+
+  try {
+    const completion = await groqCall('summarizeClusterWithShort', () =>
+      getGroq().chat.completions.create({
+        messages: [
+          {
+            role: 'system',
+            content: 'You are a senior news editor. Return valid JSON only.',
+          },
+          { role: 'user', content: prompt },
+        ],
+        model: MODEL_QUALITY,
+        temperature: 0.4,
+        response_format: { type: 'json_object' },
+        max_completion_tokens: 420 + REASONING_HEADROOM,
+        ...summaryReasoningParams(MODEL_QUALITY),
+      })
+    )
+    noteIfTruncated('summarizeClusterWithShort', completion)
+    return parseClusterSummaryPair(completion.choices[0]?.message?.content?.trim())
+  } catch (error) {
+    if (isRateLimitError(error)) throw error
+    console.error('Error summarizing cluster (long + short):', error)
+    return null
   }
 }
 
@@ -315,6 +441,7 @@ ${content}`
         temperature: 0.2,
         response_format: { type: 'json_object' },
         max_completion_tokens: 170 + REASONING_HEADROOM,
+        ...summaryReasoningParams(MODEL_QUALITY),
       })
     )
 

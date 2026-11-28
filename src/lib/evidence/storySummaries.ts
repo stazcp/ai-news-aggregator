@@ -1,5 +1,5 @@
 import { Article } from '@/types'
-import { summarizeCategoryDigest, summarizeCluster } from '@/lib/ai/groq'
+import { summarizeCategoryDigest, summarizeClusterWithShort } from '@/lib/ai/groq'
 import { getSql } from './db'
 import { stripUnstorable } from './persist'
 
@@ -22,8 +22,8 @@ export interface SummaryCandidate {
 const MAX_SUMMARIES_PER_RUN = 20
 /** At most this many category digests per run. */
 const MAX_DIGESTS_PER_RUN = 6
-/** Hard ceiling on Groq calls per run (summaries + digests). */
-const MAX_GROQ_CALLS = MAX_SUMMARIES_PER_RUN + MAX_DIGESTS_PER_RUN
+/** Hard ceiling on Groq calls per run (summaries + trending digest + category digests). */
+const MAX_GROQ_CALLS = MAX_SUMMARIES_PER_RUN + 1 + MAX_DIGESTS_PER_RUN
 /** Regenerate a summary once the story has grown by this factor since it was written. */
 const GROWTH_FACTOR = 1.5
 /** Token bounds for summary prompts: articles per story and body chars per article. */
@@ -31,6 +31,11 @@ const SUMMARY_ARTICLE_CAP = 12
 const SUMMARY_BODY_CHARS = 700
 /** Stories per category folded into a digest prompt. */
 const DIGEST_STORY_CAP = 8
+/**
+ * Category key of the whole-day digest. The homepage's default (no-topic)
+ * "Summary of the Day" reads this row (dbHomepage TRENDING_DIGEST_CATEGORIES).
+ */
+export const TRENDING_DIGEST_CATEGORY = 'trending'
 
 /** Placeholder strings the Groq helpers return instead of throwing. */
 const UNUSABLE_SUMMARIES = new Set([
@@ -50,6 +55,46 @@ const UNUSABLE_SUMMARIES = new Set([
  */
 export function serializeDigest(digest: unknown): string {
   return JSON.stringify(digest, (_k, v) => (typeof v === 'string' ? stripUnstorable(v) : v))
+}
+
+/** Postgres undefined_column: the short_summary migration has not been applied yet. */
+function isMissingColumnError(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === '42703'
+}
+
+/**
+ * Parses a digest reply into the stored shape, or null when it is unusable.
+ *
+ * The digest is requested as JSON. Treating unparseable text as the lede
+ * meant a truncated fragment ('{"lede": "Markets slid as central') was
+ * persisted verbatim and shown to readers — and ON CONFLICT DO NOTHING
+ * pinned it for the rest of the UTC day. Skip instead: a missing digest
+ * costs one category for one day and is retried, a bad one is stuck.
+ */
+export function parseDigestForStorage(
+  digestText: string
+): { lede: string; takeaways: string[] } | null {
+  try {
+    const parsed = JSON.parse(digestText) as { lede?: unknown; takeaways?: unknown }
+    // Sanitize BEFORE the emptiness check, not after: stripping can empty a
+    // lede that passed the guard, and ON CONFLICT DO NOTHING would pin that
+    // empty row for the rest of the UTC day.
+    const lede = typeof parsed?.lede === 'string' ? stripUnstorable(parsed.lede) : ''
+    if (lede.trim().length === 0) return null
+    return {
+      lede,
+      // Narrowed to strings: a JSON.stringify replacer can rewrite values
+      // but never KEYS, so a nested object could smuggle an unstorable
+      // character through serializeDigest in a property name. Strings make
+      // that unrepresentable — and the read path already discards
+      // non-string takeaways, so nothing is lost by filtering here.
+      takeaways: (Array.isArray(parsed.takeaways) ? parsed.takeaways : []).filter(
+        (t): t is string => typeof t === 'string'
+      ),
+    }
+  } catch {
+    return null
+  }
 }
 
 function isUsableSummary(summary: string | undefined): summary is string {
@@ -176,48 +221,77 @@ export async function generateSummaries(storyIds: string[]): Promise<SummaryRunR
       LIMIT ${SUMMARY_ARTICLE_CAP}
     `) as unknown as MemberRow[]
     if (members.length === 0) continue
-    let summary: string
+    let pair: Awaited<ReturnType<typeof summarizeClusterWithShort>>
     try {
       result.groqCalls++
-      // fallbackOnLimit: false — durable rows must never hold joined-headline
-      // filler; a limit throws and the catch below stops the run.
-      summary = await summarizeCluster(members.map(toSummaryArticle), 'long', {
-        fallbackOnLimit: false,
+      // One call yields both the long paragraph and the one-sentence card
+      // line. It throws on rate/spend limits (never returns headline filler),
+      // and the catch below stops the run.
+      pair = await summarizeClusterWithShort(members.map(toSummaryArticle), {
+        articles: SUMMARY_ARTICLE_CAP,
+        chars: SUMMARY_BODY_CHARS,
       })
     } catch (error) {
-      // summarizeCluster only throws on rate/spend limits — stop burning calls.
       console.warn('⚠️ Groq limit reached during story summaries; stopping this run.', error)
       return result
     }
-    if (!isUsableSummary(summary)) continue
-    await sql`
-      UPDATE story_clusters SET
-        summary = ${stripUnstorable(summary)},
-        summary_generated_at = now(),
-        summary_article_count = ${memberCountById.get(storyId) ?? members.length}
-      WHERE id = ${storyId}
-    `
+    if (!pair || !isUsableSummary(pair.long)) continue
+    const summary = stripUnstorable(pair.long)
+    const shortSummary = pair.short ? stripUnstorable(pair.short) || null : null
+    const articleCount = memberCountById.get(storyId) ?? members.length
+    try {
+      await sql`
+        UPDATE story_clusters SET
+          summary = ${summary},
+          short_summary = ${shortSummary},
+          summary_generated_at = now(),
+          summary_article_count = ${articleCount}
+        WHERE id = ${storyId}
+      `
+    } catch (error) {
+      // Code can deploy before migration 005; keep writing the long form.
+      if (!isMissingColumnError(error)) throw error
+      await sql`
+        UPDATE story_clusters SET
+          summary = ${summary},
+          summary_generated_at = now(),
+          summary_article_count = ${articleCount}
+        WHERE id = ${storyId}
+      `
+    }
     result.summariesGenerated++
   }
 
-  // ---- Daily category digests ----
+  // ---- Daily digests: the whole-day 'trending' one first, then per category ----
+  // The trending digest is what the default "Summary of the Day" opens; it
+  // goes first so a call cap never starves it in favour of a topic digest,
+  // and it is regenerated every run (upsert) so it tracks the day instead of
+  // freezing at the first run after 00:00 UTC. Category digests stay
+  // write-once per UTC day.
   const digestDate = new Date().toISOString().slice(0, 10) // UTC date, matches the PK
-  const categories = selectDigestCategories(candidates)
-  if (categories.length === 0) return result
+  const categories = [TRENDING_DIGEST_CATEGORY, ...selectDigestCategories(candidates)]
   const existingRows = await sql`
     SELECT category FROM category_digests
     WHERE digest_date = ${digestDate} AND category = ANY(${categories})
   `
   const existing = new Set(existingRows.map((r) => r.category as string))
   for (const category of categories) {
-    if (existing.has(category)) continue
+    if (category !== TRENDING_DIGEST_CATEGORY && existing.has(category)) continue
     if (result.groqCalls >= MAX_GROQ_CALLS) break
-    const stories = await sql`
-      SELECT title, summary FROM story_clusters
-      WHERE id = ANY(${storyIds}) AND category = ${category}
-      ORDER BY score DESC NULLS LAST, id
-      LIMIT ${DIGEST_STORY_CAP}
-    `
+    const stories =
+      category === TRENDING_DIGEST_CATEGORY
+        ? await sql`
+            SELECT title, summary FROM story_clusters
+            WHERE id = ANY(${storyIds})
+            ORDER BY score DESC NULLS LAST, id
+            LIMIT ${DIGEST_STORY_CAP}
+          `
+        : await sql`
+            SELECT title, summary FROM story_clusters
+            WHERE id = ANY(${storyIds}) AND category = ${category}
+            ORDER BY score DESC NULLS LAST, id
+            LIMIT ${DIGEST_STORY_CAP}
+          `
     if (stories.length === 0) continue
     const notes = stories
       .map((s) => `- ${s.title}${s.summary ? `: ${(s.summary as string).slice(0, 200)}` : ''}`)
@@ -230,44 +304,25 @@ export async function generateSummaries(storyIds: string[]): Promise<SummaryRunR
       console.warn('⚠️ Groq limit reached during category digests; stopping this run.', error)
       return result
     }
-    if (!isUsableSummary(digestText)) continue
-    // The digest is requested as JSON. Treating unparseable text as the lede
-    // meant a truncated fragment ('{"lede": "Markets slid as central') was
-    // persisted verbatim and shown to readers — and ON CONFLICT DO NOTHING
-    // pinned it for the rest of the UTC day. Skip instead: a missing digest
-    // costs one category for one day and is retried, a bad one is stuck.
-    let digest: { lede: string; takeaways: unknown[] } | null = null
-    try {
-      const parsed = JSON.parse(digestText) as { lede?: unknown; takeaways?: unknown }
-      // Sanitize BEFORE the emptiness check, not after: stripping can empty a
-      // lede that passed the guard, and ON CONFLICT DO NOTHING would pin that
-      // empty row for the rest of the UTC day.
-      const lede = typeof parsed?.lede === 'string' ? stripUnstorable(parsed.lede) : ''
-      if (lede.trim().length > 0) {
-        digest = {
-          lede,
-          // Narrowed to strings: a JSON.stringify replacer can rewrite values
-          // but never KEYS, so a nested object could smuggle an unstorable
-          // character through serializeDigest in a property name. Strings make
-          // that unrepresentable — and the read path already discards
-          // non-string takeaways, so nothing is lost by filtering here.
-          takeaways: (Array.isArray(parsed.takeaways) ? parsed.takeaways : []).filter(
-            (t): t is string => typeof t === 'string'
-          ),
-        }
-      }
-    } catch {
-      // fall through — digest stays null
-    }
+    const digest = isUsableSummary(digestText) ? parseDigestForStorage(digestText) : null
     if (!digest) {
       console.warn(`⚠️ Unusable digest for ${category}; skipping rather than persisting a fragment`)
       continue
     }
-    await sql`
-      INSERT INTO category_digests (category, digest_date, digest)
-      VALUES (${category}, ${digestDate}, ${serializeDigest(digest)}::jsonb)
-      ON CONFLICT (category, digest_date) DO NOTHING
-    `
+    if (category === TRENDING_DIGEST_CATEGORY) {
+      await sql`
+        INSERT INTO category_digests (category, digest_date, digest)
+        VALUES (${category}, ${digestDate}, ${serializeDigest(digest)}::jsonb)
+        ON CONFLICT (category, digest_date)
+        DO UPDATE SET digest = EXCLUDED.digest, generated_at = now()
+      `
+    } else {
+      await sql`
+        INSERT INTO category_digests (category, digest_date, digest)
+        VALUES (${category}, ${digestDate}, ${serializeDigest(digest)}::jsonb)
+        ON CONFLICT (category, digest_date) DO NOTHING
+      `
+    }
     result.digestsGenerated++
   }
   return result
