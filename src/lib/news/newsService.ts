@@ -12,7 +12,11 @@ import {
   decodeAndBackfillGoogleNewsArticles,
 } from './googleNewsDecoder'
 import { ENV_DEFAULTS, envInt, envString } from '@/lib/config/env'
-import { fetchAllChannelVideos } from '../youtube/videoFeed'
+import {
+  fetchAllChannelVideos,
+  formatChannelVideoStats,
+  type ChannelVideosResult,
+} from '../youtube/videoFeed'
 
 // Simple log gating for feed operations
 const FEED_LOG_LEVEL = envString('FEED_LOG_LEVEL', ENV_DEFAULTS.feedLogLevel).toLowerCase()
@@ -523,6 +527,10 @@ export async function fetchRSSFeed(url: string, category: string): Promise<Artic
   }
 }
 
+function countVideos(articles: Article[]): number {
+  return articles.filter((a) => a?.sourceType === 'video').length
+}
+
 export async function fetchAllNews(): Promise<Article[]> {
   log('info', `🚀 Fetching news from ${Object.keys(RSS_FEEDS).length} categories`)
 
@@ -530,6 +538,7 @@ export async function fetchAllNews(): Promise<Article[]> {
   const cached = await getCachedData('all-news')
   if (cached && cached.length > 0) {
     console.log(`✅ Returning ${cached.length} cached articles`)
+    log('warn', formatChannelVideoStats(null, countVideos(cached)))
     return cached
   }
 
@@ -560,9 +569,9 @@ export async function fetchAllNews(): Promise<Article[]> {
 
   // Fetch selected YouTube channels' videos in parallel with the RSS batches.
   // With no channels selected this is a single cache read resolving to [].
-  const channelVideosPromise = fetchAllChannelVideos().catch((error) => {
+  const channelVideosPromise = fetchAllChannelVideos().catch((error): ChannelVideosResult => {
     log('warn', '⚠️ Failed to fetch YouTube channel videos:', error)
-    return [] as Article[]
+    return { videos: [], stats: { channelsRead: null, videosFetched: 0, videosRecent: 0 } }
   })
 
   // Process feeds in smaller batches to prevent connection exhaustion
@@ -643,7 +652,7 @@ export async function fetchAllNews(): Promise<Article[]> {
   }
 
   // Merge YouTube channel videos alongside RSS results (dedupe/sort below applies to both)
-  const channelVideos = await channelVideosPromise
+  const { videos: channelVideos, stats: channelVideoStats } = await channelVideosPromise
   if (channelVideos.length > 0) {
     allArticles.push(...channelVideos)
     log('info', `📺 Merged ${channelVideos.length} YouTube videos`)
@@ -652,6 +661,7 @@ export async function fetchAllNews(): Promise<Article[]> {
   // Always return articles, even if some feeds failed
   if (allArticles.length === 0) {
     log('warn', '⚠️ No articles were successfully fetched from any feed')
+    log('warn', formatChannelVideoStats(channelVideoStats, 0))
     return []
   }
 
@@ -712,6 +722,8 @@ export async function fetchAllNews(): Promise<Article[]> {
   })
 
   log('info', `✅ Final articles: ${articlesWithPlaceholders.length}`)
+  // One line per run at warn, so it shows under the ingest workflow's FEED_LOG_LEVEL=warn
+  log('warn', formatChannelVideoStats(channelVideoStats, countVideos(articlesWithPlaceholders)))
 
   // Cache the results for 15 minutes to reduce server load
   if (articlesWithPlaceholders.length > 0) {

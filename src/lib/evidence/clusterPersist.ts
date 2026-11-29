@@ -1,6 +1,7 @@
 import { Article, StoryCluster } from '@/types'
 import { getSql } from './db'
 import { contentHash, stripUnstorable } from './persist'
+import { categoryVoters } from '../clustering/categoryVoters'
 
 export interface ClusterPersistResult {
   storiesCreated: number
@@ -94,6 +95,11 @@ export function dominantCategory(categories: (string | undefined | null)[]): str
   return best
 }
 
+/** A story's category: the dominant category of its category voters (see categoryVoters). */
+export function storyCategory(members: (Article | undefined)[]): string | null {
+  return dominantCategory(categoryVoters(members).map((a) => a.category))
+}
+
 /**
  * Persists an in-memory clustering snapshot with stable story identity:
  * incoming clusters that substantially overlap a recently seen story reuse its
@@ -179,9 +185,7 @@ export async function persistClusters(
   const articleById = new Map(articles.map((a) => [a.id, a]))
   for (const { index, memberIds } of persistable) {
     const cluster = clusters[index]
-    const category = dominantCategory(
-      (cluster.articleIds || []).map((id) => articleById.get(id)?.category)
-    )
+    const category = storyCategory((cluster.articleIds || []).map((id) => articleById.get(id)))
     const imageUrls = cluster.imageUrls?.length ? JSON.stringify(cluster.imageUrls) : null
     const severityLevel = cluster.severity?.level ?? null
     const severityLabel = cluster.severity?.label ?? null

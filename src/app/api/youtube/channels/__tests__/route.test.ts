@@ -45,13 +45,23 @@ function createPutRequest(body: unknown, { withToken = true } = {}) {
   })
 }
 
+const OWNER = { email: 'owner@example.com', emailVerified: true }
+
 describe('/api/youtube/channels', () => {
+  const originalOwners = process.env.YOUTUBE_OWNER_EMAILS
+
+  afterAll(() => {
+    if (originalOwners === undefined) delete process.env.YOUTUBE_OWNER_EMAILS
+    else process.env.YOUTUBE_OWNER_EMAILS = originalOwners
+  })
+
   beforeEach(() => {
     jest.clearAllMocks()
+    process.env.YOUTUBE_OWNER_EMAILS = 'owner@example.com'
     mockGetSelectedChannels.mockResolvedValue([])
     mockSetSelectedChannels.mockResolvedValue(undefined)
     mockSetCachedData.mockResolvedValue(undefined)
-    mockVerifyAccessToken.mockResolvedValue(true)
+    mockVerifyAccessToken.mockResolvedValue(OWNER)
   })
 
   describe('GET', () => {
@@ -109,7 +119,7 @@ describe('/api/youtube/channels', () => {
     })
 
     it('rejects writes when the token fails Google verification', async () => {
-      mockVerifyAccessToken.mockResolvedValue(false)
+      mockVerifyAccessToken.mockResolvedValue(null)
 
       const response = await PUT(createPutRequest({ channels: [{ id: UC1, title: 'One' }] }))
       const data = await response.json()
@@ -129,6 +139,139 @@ describe('/api/youtube/channels', () => {
       expect(mockSetSelectedChannels).not.toHaveBeenCalled()
 
       consoleSpy.mockRestore()
+    })
+
+    describe('owner check', () => {
+      const put = () => PUT(createPutRequest({ channels: [{ id: UC1, title: 'One' }] }))
+
+      it('allows the owner regardless of case and surrounding whitespace', async () => {
+        process.env.YOUTUBE_OWNER_EMAILS = ' other@example.com ,  Owner@Example.COM '
+        mockVerifyAccessToken.mockResolvedValue({ email: 'OWNER@example.com', emailVerified: true })
+
+        const response = await put()
+
+        expect(response.status).toBe(200)
+        expect(mockSetSelectedChannels).toHaveBeenCalled()
+      })
+
+      it('refuses a verified account that is not the owner', async () => {
+        mockVerifyAccessToken.mockResolvedValue({ email: 'someone@example.com', emailVerified: true })
+
+        const response = await put()
+        const data = await response.json()
+
+        expect(response.status).toBe(403)
+        expect(data.error).toBe('Only the configured owner can change the channel list.')
+        expect(data.reason).toBe('not_owner')
+        // The caller's own verified address, so the owner can see which one to configure
+        expect(data.signedInAs).toBe('someone@example.com')
+        expect(mockSetSelectedChannels).not.toHaveBeenCalled()
+        expect(mockSetCachedData).not.toHaveBeenCalled()
+      })
+
+      it('refuses the owner email when Google does not report it verified', async () => {
+        mockVerifyAccessToken.mockResolvedValue({ email: 'owner@example.com', emailVerified: false })
+
+        const response = await put()
+        const data = await response.json()
+
+        expect(response.status).toBe(403)
+        expect(data).not.toHaveProperty('signedInAs')
+        expect(mockSetSelectedChannels).not.toHaveBeenCalled()
+      })
+
+      it('refuses a token without an email (granted before the email scope)', async () => {
+        mockVerifyAccessToken.mockResolvedValue({ email: null, emailVerified: false })
+
+        const response = await put()
+        const data = await response.json()
+
+        expect(response.status).toBe(403)
+        expect(data.error).toContain('Sign in again')
+        expect(mockSetSelectedChannels).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['unset', undefined],
+        ['empty', ''],
+        ['only separators', ' , ,'],
+      ])('refuses every write when YOUTUBE_OWNER_EMAILS is %s', async (_label, value) => {
+        if (value === undefined) delete process.env.YOUTUBE_OWNER_EMAILS
+        else process.env.YOUTUBE_OWNER_EMAILS = value
+
+        const response = await put()
+        const data = await response.json()
+
+        expect(response.status).toBe(403)
+        expect(data.error).toContain('YOUTUBE_OWNER_EMAILS')
+        expect(data.missing).toEqual(['YOUTUBE_OWNER_EMAILS'])
+        expect(mockSetSelectedChannels).not.toHaveBeenCalled()
+      })
+
+      it('says the list has no valid addresses when it is set but unusable', async () => {
+        process.env.YOUTUBE_OWNER_EMAILS = 'not-an-email, jos\u00e9@example.com'
+
+        const response = await put()
+        const data = await response.json()
+
+        expect(response.status).toBe(403)
+        expect(data.reason).toBe('owner_list_invalid')
+        expect(data.error).toContain('has no valid addresses')
+        expect(data.error).not.toContain('set the')
+        expect(mockSetSelectedChannels).not.toHaveBeenCalled()
+      })
+
+      it('accepts a quoted owner entry', async () => {
+        process.env.YOUTUBE_OWNER_EMAILS = '"owner@example.com"'
+        const response = await put()
+        expect(response.status).toBe(200)
+      })
+
+      it.each([
+        ['no cookie (401)', { withToken: false }, () => {}],
+        ['invalid session (401)', {}, () => mockVerifyAccessToken.mockResolvedValue(null)],
+        [
+          'Google unreachable (502)',
+          {},
+          () => mockVerifyAccessToken.mockRejectedValue(new GoogleApiError(502, 'down')),
+        ],
+        [
+          'not the owner (403)',
+          {},
+          () => mockVerifyAccessToken.mockResolvedValue({ email: 'x@example.com', emailVerified: true }),
+        ],
+      ])('marks the refusal no-store: %s', async (_label, opts, setup) => {
+        setup()
+        const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+        const response = await PUT(createPutRequest({ channels: [{ id: UC1, title: 'One' }] }, opts))
+        expect(response.status).toBeGreaterThanOrEqual(400)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        consoleSpy.mockRestore()
+      })
+
+      it('gives an unauthenticated caller the plain 401 even when no owner is configured', async () => {
+        delete process.env.YOUTUBE_OWNER_EMAILS
+
+        const response = await PUT(
+          createPutRequest({ channels: [{ id: UC1, title: 'One' }] }, { withToken: false })
+        )
+        const data = await response.json()
+
+        expect(response.status).toBe(401)
+        expect(data).not.toHaveProperty('missing')
+        expect(mockSetSelectedChannels).not.toHaveBeenCalled()
+      })
+
+      it('refuses a non-ASCII presented address instead of case-folding it', async () => {
+        // U+212A KELVIN SIGN lowercases to "k"
+        process.env.YOUTUBE_OWNER_EMAILS = 'kim@example.com'
+        mockVerifyAccessToken.mockResolvedValue({ email: '\u212Aim@example.com', emailVerified: true })
+
+        const response = await put()
+
+        expect(response.status).toBe(403)
+        expect(mockSetSelectedChannels).not.toHaveBeenCalled()
+      })
     })
 
     it('still saves when the all-news invalidation fails', async () => {

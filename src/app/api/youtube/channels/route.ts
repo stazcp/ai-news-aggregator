@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSelectedChannels, setSelectedChannels } from '@/lib/youtube/channelStore'
-import { GoogleApiError, verifyAccessToken } from '@/lib/youtube/google'
+import { requireChannelOwner } from '@/lib/youtube/ownerAuth'
 import {
   CHANNEL_ID_PATTERN,
   isAllowedThumbnailUrl,
   MAX_CHANNEL_TITLE_LENGTH,
-  YT_ACCESS_TOKEN_COOKIE,
 } from '@/lib/youtube/constants'
 import { setCachedData } from '@/lib/cache'
 import { isProjectPaused } from '@/lib/config/projectState'
@@ -60,27 +59,10 @@ export async function PUT(request: NextRequest) {
   }
 
   try {
-    // Writes require proof of ownership: the short-lived YouTube access token
-    // cookie, verified against Google (aud must match this app's OAuth client).
-    const accessToken = request.cookies.get(YT_ACCESS_TOKEN_COOKIE)?.value
-    if (!accessToken) {
-      return NextResponse.json(
-        { error: 'Not connected to YouTube. Visit /api/youtube/auth to sign in.' },
-        { status: 401 }
-      )
-    }
-    try {
-      if (!(await verifyAccessToken(accessToken))) {
-        return NextResponse.json(
-          { error: 'YouTube session expired or invalid. Sign in again via /api/youtube/auth.' },
-          { status: 401 }
-        )
-      }
-    } catch (error) {
-      const message = error instanceof GoogleApiError ? error.message : 'unknown error'
-      console.error('Failed to verify YouTube access token:', message)
-      return NextResponse.json({ error: 'Could not verify YouTube session' }, { status: 502 })
-    }
+    // Only the configured owner can change the channel list: a live YouTube
+    // session for this app whose verified email is in YOUTUBE_OWNER_EMAILS.
+    const refusal = await requireChannelOwner(request)
+    if (refusal) return refusal
 
     const body = await request.json().catch(() => null)
     const rawChannels = body?.channels

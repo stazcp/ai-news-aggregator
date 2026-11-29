@@ -46,6 +46,9 @@ jobs:
         run: pnpm run ingest:evidence
         env:
           NODE_ENV: production
+          # The live site writes app settings (the YouTube channel list) under
+          # the prod: prefix; without this the script reads local: and gets none.
+          CACHE_PREFIX: 'prod:'
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TRANSFORMERS_CACHE_DIR: .cache/transformers
           FEED_LOG_LEVEL: warn

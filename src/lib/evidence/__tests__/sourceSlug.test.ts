@@ -1,4 +1,4 @@
-import { sourceSlug } from '../sourceSlug'
+import { articleSourceSlug, sourceSlug, videoSourceSlug } from '../sourceSlug'
 
 describe('sourceSlug', () => {
   describe('URL-based derivation (primary)', () => {
@@ -139,5 +139,67 @@ describe('sourceSlug', () => {
         sourceSlug('BBC', ['https://news.google.com/'])
       )
     })
+  })
+})
+
+describe('videoSourceSlug', () => {
+  it('uses the channel id from the channel URL', () => {
+    expect(
+      videoSourceSlug('https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv', 'Any Title')
+    ).toBe('youtube-ucabcdefghijklmnopqrstuv')
+  })
+
+  it('keeps different channels distinct', () => {
+    const a = videoSourceSlug('https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa', 'Same')
+    const b = videoSourceSlug('https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb', 'Same')
+    expect(a).not.toBe(b)
+  })
+
+  it('falls back to the slugified title without a usable channel URL', () => {
+    expect(videoSourceSlug('', 'Two Minute Papers')).toBe('youtube-two-minute-papers')
+    expect(videoSourceSlug('https://evil.example/channel/UCaaaaaaaaaaaaaaaaaaaaaa', 'Fireship')).toBe(
+      'youtube-fireship'
+    )
+    expect(videoSourceSlug('https://www.youtube.com/@handle', 'Fireship')).toBe('youtube-fireship')
+  })
+
+  it('never returns an empty slug', () => {
+    expect(videoSourceSlug(undefined, '')).toBe('youtube')
+    expect(videoSourceSlug(null, '!!!')).toBe('youtube')
+  })
+})
+
+describe('articleSourceSlug (shared by ingest and the slug backfill)', () => {
+  const channelUrl = 'https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa'
+
+  it('keeps a stored video row on its channel slug, as ingest does', () => {
+    // The shape backfill-source-slugs.ts builds from raw_json
+    const fromRow = articleSourceSlug(
+      {
+        sourceType: 'video',
+        source: { name: 'Alpha', url: channelUrl },
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      },
+      ['https://www.youtube.com/watch?v=dQw4w9WgXcQ']
+    )
+    expect(fromRow).toBe('youtube-ucaaaaaaaaaaaaaaaaaaaaaa')
+    expect(fromRow).not.toBe('youtube')
+  })
+
+  it('uses the outlet rule for RSS and for rows without a valid sourceType', () => {
+    for (const sourceType of [undefined, 'rss', 'VIDEO', null]) {
+      expect(
+        articleSourceSlug(
+          { sourceType, source: { name: 'Reuters', url: null }, url: 'https://www.reuters.com/x' },
+          ['https://ignored.example.com']
+        )
+      ).toBe(sourceSlug('Reuters', [null, 'https://www.reuters.com/x']))
+    }
+  })
+
+  it('tries the extra URLs after the source and article URLs', () => {
+    expect(
+      articleSourceSlug({ source: { name: '', url: null }, url: null }, ['https://www.bbc.co.uk/n'])
+    ).toBe('bbc')
   })
 })

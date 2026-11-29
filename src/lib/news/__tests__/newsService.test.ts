@@ -26,6 +26,7 @@ jest.mock('../../cache', () => ({
 // Mock the YouTube video feed module (its own tests cover mapping)
 jest.mock('../../youtube/videoFeed', () => ({
   fetchAllChannelVideos: jest.fn(),
+  formatChannelVideoStats: jest.requireActual('../../youtube/videoFeed').formatChannelVideoStats,
 }))
 
 import { getCachedData, setCachedData } from '../../cache'
@@ -61,17 +62,24 @@ const videoArticle: Article = {
   videoId: 'vid001',
 }
 
+function videoResult(videos: Article[]) {
+  return {
+    videos,
+    stats: { channelsRead: 1, videosFetched: videos.length, videosRecent: videos.length },
+  }
+}
+
 describe('fetchAllNews YouTube merge', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetCachedData.mockResolvedValue(null)
     mockSetCachedData.mockResolvedValue(undefined)
     mockParseURL.mockResolvedValue({ title: 'Test Source', items: [rssItem] })
-    mockFetchAllChannelVideos.mockResolvedValue([])
+    mockFetchAllChannelVideos.mockResolvedValue(videoResult([]))
   })
 
   it('merges channel videos alongside RSS articles, newest first', async () => {
-    mockFetchAllChannelVideos.mockResolvedValue([videoArticle])
+    mockFetchAllChannelVideos.mockResolvedValue(videoResult([videoArticle]))
 
     const articles = await fetchAllNews()
 
@@ -86,7 +94,7 @@ describe('fetchAllNews YouTube merge', () => {
   })
 
   it('is a no-op when no channels are selected', async () => {
-    mockFetchAllChannelVideos.mockResolvedValue([])
+    mockFetchAllChannelVideos.mockResolvedValue(videoResult([]))
 
     const articles = await fetchAllNews()
 
@@ -105,10 +113,10 @@ describe('fetchAllNews YouTube merge', () => {
   })
 
   it('dedupes videos with identical watch URLs', async () => {
-    mockFetchAllChannelVideos.mockResolvedValue([
+    mockFetchAllChannelVideos.mockResolvedValue(videoResult([
       videoArticle,
       { ...videoArticle, id: 'video-vid001-dup' },
-    ])
+    ]))
 
     const articles = await fetchAllNews()
 
@@ -116,7 +124,7 @@ describe('fetchAllNews YouTube merge', () => {
   })
 
   it('keeps distinct videos (different videoIds) through dedupe', async () => {
-    mockFetchAllChannelVideos.mockResolvedValue([
+    mockFetchAllChannelVideos.mockResolvedValue(videoResult([
       videoArticle,
       {
         ...videoArticle,
@@ -125,7 +133,7 @@ describe('fetchAllNews YouTube merge', () => {
         url: 'https://www.youtube.com/watch?v=vid002',
         videoId: 'vid002',
       },
-    ])
+    ]))
 
     const articles = await fetchAllNews()
 
@@ -146,7 +154,7 @@ describe('fetchAllNews YouTube merge', () => {
   })
 
   it('caches the merged result', async () => {
-    mockFetchAllChannelVideos.mockResolvedValue([videoArticle])
+    mockFetchAllChannelVideos.mockResolvedValue(videoResult([videoArticle]))
 
     await fetchAllNews()
 
@@ -154,5 +162,57 @@ describe('fetchAllNews YouTube merge', () => {
     const [key, data] = mockSetCachedData.mock.calls[0]
     expect(key).toBe('all-news')
     expect((data as Article[]).some((a) => a.sourceType === 'video')).toBe(true)
+  })
+
+  describe('per-run YouTube log line (warn level)', () => {
+    const youtubeLines = (spy: jest.SpyInstance) =>
+      spy.mock.calls.map((c) => String(c[0])).filter((line) => line.startsWith('📺 YouTube:'))
+
+    it('logs exactly one line with channels read, videos fetched and kept', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      mockFetchAllChannelVideos.mockResolvedValue({
+        videos: [videoArticle],
+        stats: { channelsRead: 3, videosFetched: 9, videosRecent: 1 },
+      })
+
+      await fetchAllNews()
+
+      expect(youtubeLines(warn)).toEqual([
+        '📺 YouTube: channels=3, videos fetched=9, recent (≤14d)=1, kept=1',
+      ])
+      warn.mockRestore()
+    })
+
+    it('distinguishes a failed settings read from zero channels', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      mockFetchAllChannelVideos.mockResolvedValue({
+        videos: [],
+        stats: { channelsRead: null, videosFetched: 0, videosRecent: 0 },
+      })
+      await fetchAllNews()
+      mockFetchAllChannelVideos.mockResolvedValue({
+        videos: [],
+        stats: { channelsRead: 0, videosFetched: 0, videosRecent: 0 },
+      })
+      await fetchAllNews()
+
+      const [failed, zero] = youtubeLines(warn)
+      expect(failed).toContain('channels=READ-FAILED')
+      expect(zero).toContain('channels=0,')
+      expect(failed).not.toBe(zero)
+      warn.mockRestore()
+    })
+
+    it('logs a line on an all-news cache hit too', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+      mockGetCachedData.mockResolvedValue([{ ...videoArticle, id: 'cached-1' }])
+
+      await fetchAllNews()
+
+      expect(youtubeLines(warn)).toEqual([
+        '📺 YouTube: channels=not-read (served from all-news cache), videos kept=1',
+      ])
+      warn.mockRestore()
+    })
   })
 })

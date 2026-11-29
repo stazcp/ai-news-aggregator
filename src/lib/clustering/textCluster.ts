@@ -1,5 +1,6 @@
 import { Article, StoryCluster } from '@/types'
 import { ENV_DEFAULTS, envBool, envInt, envNumber } from '@/lib/config/env'
+import { categoryVoters } from './categoryVoters'
 
 type Vec = Map<string, number>
 
@@ -585,9 +586,9 @@ export function mergeClustersByEntity(
   return merged
 }
 
-function dominantCategory(articles: Article[]): string | undefined {
+export function dominantCategory(articles: Article[]): string | undefined {
   const freq = new Map<string, number>()
-  for (const a of articles) {
+  for (const a of categoryVoters(articles)) {
     if (a?.category) freq.set(a.category, (freq.get(a.category) || 0) + 1)
   }
   let best: string | undefined
