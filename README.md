@@ -158,12 +158,6 @@ SEVERITY_BOOST_TECH=1              # Boost for tech stories
 CLUSTER_DIAGNOSTICS=true           # Enable clustering diagnostics
 ```
 
-Homepage generation is controlled by `HOMEPAGE_REFRESH_MODE`:
-
-- `cron-only` (default): `/api/homepage` only serves cached data.
-- `request-refresh`: stale cached data can trigger a background refresh on request.
-- `request-generate`: request traffic may refresh stale cache and generate data on cache miss.
-
 4. **Run the development server**
 
 ```bash
@@ -207,7 +201,7 @@ The app is highly configurable through environment variables:
 
 - `GET /api/news` - Fetch all news articles
 - `GET /api/summarize` - Generate AI summary for articles
-- `POST /api/clear-cache` - Clear the in-memory cache and shared summary cache (requires `CACHE_CLEAR_TOKEN`)
+- `POST /api/clear-cache` - Clear the in-memory cache and shared summary cache, and revalidate the shared homepage snapshot (tag `homepage`) (requires `CACHE_CLEAR_TOKEN`). After a clear, other instances and the CDN can serve the previous snapshot for up to about 6 minutes
 - `GET /api/resolve-image` - Resolve and normalize image URLs
 
 ## 📈 Performance

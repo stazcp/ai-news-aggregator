@@ -1,4 +1,6 @@
+import { unstable_cache } from 'next/cache'
 import { getSql } from '../evidence/db'
+import { HOMEPAGE_CACHE_TAG } from './cacheTag'
 import { getCachedData, setCachedData, setCachedSummaryIfAbsent } from '../cache'
 import { buildCategorySummaryPayload, filterByTopic, getCacheTtl, topicForCategory } from '../utils'
 import { getSummaryCacheKey, shouldPersistSummaryToCache } from '../ai/summaryCache'
@@ -19,18 +21,22 @@ const DESCRIPTION_MAX_CHARS = 300
 // rows moved megabytes per read. Headroom over DESCRIPTION_MAX_CHARS covers
 // whitespace collapsing.
 const BODY_FETCH_CHARS = 600
-// Small per-instance memo so Neon isn't hit on every request
+// Per-instance memo: the fallback path when the shared Next data cache is
+// unavailable (outside a Next request) or bypassed (oversized value).
 const DB_MEMO_KEY = 'homepage-db-result'
-const DB_MEMO_EMPTY = 'db-homepage-empty'
 const DB_MEMO_TTL_SECONDS = 300
-// Longer-lived copy served only when a DB read throws or times out (the legacy
-// snapshot path has no writer while the refresh cron is paused).
+/**
+ * A shared-cache build reuses this instance's memo when it is younger than
+ * this, so a shared write that does not land cannot cost a full DB read on
+ * every request.
+ */
+export const BUILD_MEMO_REUSE_MS = 60_000
+// Longer-lived per-instance copy served only when a DB read throws or times
+// out; every successful read on this instance (shared or memory path) feeds it.
 const DB_LAST_GOOD_KEY = 'homepage-db-last-good'
 const DB_LAST_GOOD_TTL_SECONDS = 86400
 const DB_LAST_GOOD_MARKER = 'homepage-db-last-good-written'
 const DB_LAST_GOOD_REFRESH_SECONDS = 3600
-// The legacy cache key page.tsx / the homepage route fall back to
-const LEGACY_HOMEPAGE_KEY = 'homepage-result'
 
 // Digest rows using these categories describe the whole day, not a single topic
 const TRENDING_DIGEST_CATEGORIES = new Set(['trending', 'all', 'today', 'overall'])
@@ -255,8 +261,8 @@ async function seedCategoryDigestCaches(
 
 /**
  * Assembles the HomepageData shape the UI expects from Postgres.
- * Returns null when the DB holds no recent stories or articles (callers fall
- * back to the legacy snapshot path). Throws on DB errors for the same reason.
+ * Returns null when the DB holds no recent stories or articles. Throws on DB
+ * errors, so a failure can never be mistaken for (or cached as) an empty homepage.
  */
 export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
   const sql = getSql()
@@ -379,8 +385,7 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
   }
 
   // The homepage UI renders story clusters only, so an empty cluster set means
-  // the DB pipeline hasn't produced stories yet — fall back to the legacy path
-  // rather than serving a blank homepage.
+  // the DB pipeline hasn't produced stories yet.
   if (storyClusters.length === 0) {
     return null
   }
@@ -419,7 +424,7 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
 
 // The DB read in progress on this instance; concurrent memo misses share it,
 // including after a request has stopped waiting for it.
-let pendingRead: { promise: Promise<HomepageData | null>; startedAt: number } | null = null
+let pendingRead: PendingRead | null = null
 /** How long one request waits for the DB read before serving the last-good copy. */
 export const DB_BUILD_TIMEOUT_MS = 15_000
 /** A read still pending after this is no longer shared, so a new one can start. */
@@ -436,6 +441,22 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 type PendingRead = { promise: Promise<HomepageData | null>; startedAt: number }
 
+/** The per-instance memo: the last DB read and when it started (null data = empty DB). */
+interface MemoEntry {
+  builtAt: number
+  data: HomepageData | null
+}
+
+function isMemoEntry(value: unknown): value is MemoEntry {
+  const entry = value as MemoEntry | null
+  return !!entry && typeof entry === 'object' && typeof entry.builtAt === 'number' && 'data' in entry
+}
+
+async function readMemo(): Promise<MemoEntry | null> {
+  const value = await getCachedData(DB_MEMO_KEY)
+  return isMemoEntry(value) ? value : null
+}
+
 /**
  * Starts the DB read, or returns the one already pending. A read that finishes
  * after its requests timed out still fills the memo and the last-good copy,
@@ -450,7 +471,7 @@ function sharedDbRead(): PendingRead {
       // An abandoned read must not overwrite what a newer read stored
       if (pendingRead !== entry) return fresh
       try {
-        await storeFreshHomepage(fresh)
+        await storeFreshHomepage(fresh, entry.startedAt)
       } catch (error) {
         // Cache writes must not be able to discard a good read.
         console.warn('⚠️ Failed to memoize DB homepage:', error)
@@ -467,43 +488,260 @@ function sharedDbRead(): PendingRead {
   return entry
 }
 
-/**
- * Memoized DB read (5 min TTL, per-instance memory) so Neon isn't hit on every
- * request. Empty results are memoized too; DB errors are not. Concurrent
- * misses on one instance share a single read; a request falls back once the
- * read has run DB_BUILD_TIMEOUT_MS.
- */
-export async function getCachedDbHomepage(): Promise<HomepageData | null> {
-  const memo = await getCachedData(DB_MEMO_KEY)
-  if (memo === DB_MEMO_EMPTY) return null
-  if (memo) return memo as HomepageData
+/** The DB read through this instance's shared pending read and its timeout. */
+function readFromDb(): Promise<HomepageData | null> {
+  const read = sharedDbRead()
+  // Measured from the read's start, so a request joining a slow read falls back at once
+  const remaining = Math.max(0, DB_BUILD_TIMEOUT_MS - (Date.now() - read.startedAt))
+  return withTimeout(read.promise, remaining)
+}
 
+/** This instance's last good snapshot, or `error` rethrown when there is none. */
+async function lastGoodOrThrow(error: unknown): Promise<HomepageData> {
+  // A transient Neon blip must not blank the page. Failures are never memoized.
+  const lastGood = (await getCachedData(DB_LAST_GOOD_KEY)) as HomepageData | null
+  if (!lastGood) throw error
+  console.warn('⚠️ DB homepage read failed; serving last known good snapshot:', error)
+  return lastGood
+}
+
+/**
+ * Memoized DB read (5 min TTL, per-instance memory). Empty results are
+ * memoized too; DB errors are not. Concurrent misses on one instance share a
+ * single read; a request falls back to the last-good copy once the read has
+ * run DB_BUILD_TIMEOUT_MS.
+ */
+export async function getMemoDbHomepage(): Promise<HomepageData | null> {
+  return (await memoryPath()).data
+}
+
+/**
+ * A served snapshot. `degraded` marks a fallback copy (this instance's
+ * last-good, or a shared entry past the staleness cap) that must not be
+ * cached downstream as if it were fresh.
+ */
+export interface HomepageSnapshot {
+  data: HomepageData | null
+  degraded: boolean
+}
+
+async function memoryPath(): Promise<HomepageSnapshot> {
+  const memo = await readMemo()
+  if (memo) return { data: memo.data, degraded: false }
   try {
-    const read = sharedDbRead()
-    // Measured from the read's start, so a request joining a slow read falls back at once
-    const remaining = Math.max(0, DB_BUILD_TIMEOUT_MS - (Date.now() - read.startedAt))
-    return await withTimeout(read.promise, remaining)
+    return { data: await readFromDb(), degraded: false }
   } catch (error) {
-    // A transient Neon blip must not blank the page. Both fallbacks can be
-    // the stale one — the legacy cron snapshot lives 12h, ours refreshes
-    // hourly — so compare lastUpdated instead of fixing an order. Rethrowing
-    // hands the request to the caller's legacy path. Failures are never
-    // memoized.
-    const lastGood = (await getCachedData(DB_LAST_GOOD_KEY)) as HomepageData | null
-    if (!lastGood) throw error
-    const legacy = (await getCachedData(LEGACY_HOMEPAGE_KEY)) as HomepageData | null
-    if (legacy && Date.parse(legacy.lastUpdated) > Date.parse(lastGood.lastUpdated)) throw error
-    console.warn('⚠️ DB homepage read failed; serving last known good snapshot:', error)
-    return lastGood
+    return { data: await lastGoodOrThrow(error), degraded: true }
   }
 }
 
-async function storeFreshHomepage(fresh: HomepageData | null): Promise<void> {
-  await setCachedData(DB_MEMO_KEY, fresh ?? DB_MEMO_EMPTY, DB_MEMO_TTL_SECONDS)
-  // Refresh the fallback copy at most hourly — the snapshot is ~450KB, and
-  // rewriting it on every 5-minute memo miss is pure write bandwidth.
-  if (fresh && !(await getCachedData(DB_LAST_GOOD_MARKER))) {
-    await setCachedData(DB_LAST_GOOD_KEY, fresh, DB_LAST_GOOD_TTL_SECONDS)
-    await setCachedData(DB_LAST_GOOD_MARKER, '1', DB_LAST_GOOD_REFRESH_SECONDS)
+async function storeFreshHomepage(fresh: HomepageData | null, builtAt: number): Promise<void> {
+  const memo: MemoEntry = { builtAt, data: fresh }
+  await setCachedData(DB_MEMO_KEY, memo, DB_MEMO_TTL_SECONDS)
+  if (fresh) await rememberLastGood(fresh)
+}
+
+/**
+ * Refreshes the fallback copy at most hourly — the snapshot is ~450KB, and
+ * rewriting it on every 5-minute memo miss is pure write bandwidth.
+ */
+async function rememberLastGood(data: HomepageData): Promise<void> {
+  if (await getCachedData(DB_LAST_GOOD_MARKER)) return
+  await setCachedData(DB_LAST_GOOD_KEY, data, DB_LAST_GOOD_TTL_SECONDS)
+  await setCachedData(DB_LAST_GOOD_MARKER, '1', DB_LAST_GOOD_REFRESH_SECONDS)
+}
+
+// ---------------------------------------------------------------------------
+// Shared cache: the Next data cache (on Vercel, shared by every instance).
+
+export { HOMEPAGE_CACHE_TAG }
+export const HOMEPAGE_CACHE_REVALIDATE_SECONDS = 300
+/**
+ * A shared entry older than this is not served: the request rebuilds through
+ * the memory path instead. unstable_cache is stale-while-revalidate with no
+ * hard expiry, so without this a stuck entry (revalidations failing, or a
+ * long quiet period) could serve old news indefinitely.
+ */
+export const HOMEPAGE_MAX_STALENESS_MS = 30 * 60_000
+/**
+ * Next's data cache refuses entries over 2 MB. Values over this threshold
+ * (serialized bytes) are not cached there; the memory path serves them.
+ */
+export const HOMEPAGE_SHARED_CACHE_MAX_BYTES = 1_500_000
+/** After an oversized build, this instance skips the shared cache this long. */
+const OVERSIZE_BYPASS_MS = DB_MEMO_TTL_SECONDS * 1000
+
+interface SharedHomepageEntry {
+  /** Epoch ms when the snapshot's DB read started. */
+  generatedAt: number
+  data: HomepageData
+}
+
+/** Thrown inside the cached function so the value is not stored; never escapes getCachedDbHomepage. */
+class UncacheableHomepageError extends Error {
+  constructor(
+    readonly reason: 'empty' | 'oversize',
+    readonly data: HomepageData | null
+  ) {
+    super(`Homepage snapshot not cached (${reason})`)
+    this.name = 'UncacheableHomepageError'
   }
+}
+
+/** A DB failure inside the cached function, kept apart from cache-layer failures. */
+class HomepageBuildError extends Error {
+  constructor(readonly original: unknown) {
+    super(original instanceof Error ? original.message : String(original))
+    this.name = 'HomepageBuildError'
+  }
+}
+
+let sharedCacheBypassUntil = 0
+// When this instance last built a value too large for the shared cache; any
+// shared entry generated before it is known to be superseded.
+let lastOversizeAt = 0
+let oversizeLogged = false
+
+async function buildSharedEntry(): Promise<SharedHomepageEntry> {
+  const memo = await readMemo()
+  let generatedAt: number
+  let data: HomepageData | null
+  // An empty memo is reused for its whole TTL (an empty result is never
+  // stored in the shared cache, so nothing is lost); a non-empty one only
+  // while it is younger than BUILD_MEMO_REUSE_MS.
+  if (memo && (memo.data === null || Date.now() - memo.builtAt < BUILD_MEMO_REUSE_MS)) {
+    generatedAt = memo.builtAt
+    data = memo.data
+  } else {
+    generatedAt = Date.now()
+    try {
+      data = await readFromDb()
+    } catch (error) {
+      throw new HomepageBuildError(error)
+    }
+  }
+  // An empty homepage is never stored in the shared cache: throwing keeps the
+  // previous entry (if any) and the memory path serves the empty result.
+  if (!data) throw new UncacheableHomepageError('empty', null)
+  const entry: SharedHomepageEntry = { generatedAt, data }
+  const bytes = Buffer.byteLength(JSON.stringify(entry), 'utf8')
+  if (bytes > HOMEPAGE_SHARED_CACHE_MAX_BYTES) {
+    lastOversizeAt = Date.now()
+    sharedCacheBypassUntil = lastOversizeAt + OVERSIZE_BYPASS_MS
+    if (!oversizeLogged) {
+      oversizeLogged = true
+      console.warn(
+        `⚠️ Homepage snapshot is ${bytes} bytes (limit ${HOMEPAGE_SHARED_CACHE_MAX_BYTES}); ` +
+          'serving it from per-instance memory instead of the shared cache.'
+      )
+    }
+    throw new UncacheableHomepageError('oversize', data)
+  }
+  return entry
+}
+
+// Previews and production (and each preview branch) never share an entry
+const SHARED_KEY_PARTS = [
+  'homepage-db-v1',
+  process.env.VERCEL_ENV,
+  process.env.VERCEL_GIT_COMMIT_REF,
+].filter((part): part is string => !!part)
+
+const readSharedEntry = unstable_cache(buildSharedEntry, SHARED_KEY_PARTS, {
+  revalidate: HOMEPAGE_CACHE_REVALIDATE_SECONDS,
+  tags: [HOMEPAGE_CACHE_TAG],
+})
+
+function isSharedEntry(value: unknown): value is SharedHomepageEntry {
+  const entry = value as SharedHomepageEntry | null
+  return (
+    !!entry &&
+    typeof entry.generatedAt === 'number' &&
+    !!entry.data &&
+    Array.isArray(entry.data.storyClusters)
+  )
+}
+
+/** Epoch ms of a snapshot's newest story; NaN when missing or invalid. */
+const dataTime = (data: HomepageData | null | undefined) => Date.parse(data?.lastUpdated ?? '')
+
+/**
+ * The homepage snapshot every caller serves (page, /api/homepage,
+ * /api/summarize). Read from the shared Next data cache (revalidated every
+ * 5 min, tag `homepage`); entries older than HOMEPAGE_MAX_STALENESS_MS are
+ * rebuilt instead of served. Falls back to the per-instance memory path when
+ * the shared cache is unavailable or the value is too large for it. Throws
+ * only when the DB failed and no fallback exists.
+ */
+export async function getCachedDbHomepage(): Promise<HomepageData | null> {
+  return (await getHomepageSnapshot()).data
+}
+
+/** As getCachedDbHomepage, plus whether the value is a degraded fallback copy. */
+export async function getHomepageSnapshot(): Promise<HomepageSnapshot> {
+  if (Date.now() < sharedCacheBypassUntil) return memoryPath()
+
+  let entry: unknown
+  try {
+    entry = await readSharedEntry()
+  } catch (error) {
+    // empty -> null (no shared entry exists); oversize -> the value just built
+    if (error instanceof UncacheableHomepageError) return { data: error.data, degraded: false }
+    if (error instanceof HomepageBuildError) {
+      const memo = await readMemo()
+      if (memo) return { data: memo.data, degraded: false }
+      return { data: await lastGoodOrThrow(error.original), degraded: true }
+    }
+    // The cache layer itself failed (e.g. outside a Next request)
+    return memoryPath()
+  }
+
+  if (!isSharedEntry(entry)) {
+    console.warn('⚠️ Shared homepage cache entry is malformed; using the memory path')
+    return memoryPath()
+  }
+  const ageMs = Date.now() - entry.generatedAt
+  if (ageMs <= HOMEPAGE_MAX_STALENESS_MS) {
+    if (ageMs > HOMEPAGE_CACHE_REVALIDATE_SECONDS * 1000) {
+      // Past its revalidate window, the entry may have been superseded by a
+      // value that could not be stored (oversized) or whose write was lost.
+      // Serve what this instance knows is newer, so content does not flap.
+      if (lastOversizeAt > entry.generatedAt) return memoryPath()
+      const memo = await readMemo()
+      if (memo?.data && memo.builtAt > entry.generatedAt) return { data: memo.data, degraded: false }
+    }
+    try {
+      await rememberLastGood(entry.data)
+    } catch (error) {
+      console.warn('⚠️ Failed to store the last-good homepage copy:', error)
+    }
+    return { data: entry.data, degraded: false }
+  }
+
+  console.warn(
+    `⚠️ Shared homepage entry is ${Math.round(ageMs / 60_000)} min old ` +
+      `(cap ${HOMEPAGE_MAX_STALENESS_MS / 60_000} min); rebuilding`
+  )
+  try {
+    const memo = await readMemo()
+    const data = memo ? memo.data : await readFromDb()
+    // An empty DB past the cap: the entry still beats a blank page
+    return data ? { data, degraded: false } : { data: entry.data, degraded: true }
+  } catch (error) {
+    // Nothing fresh: serve the newer of the over-age entry and last-good
+    const lastGood = (await getCachedData(DB_LAST_GOOD_KEY)) as HomepageData | null
+    const useLastGood = !!lastGood && dataTime(lastGood) > dataTime(entry.data)
+    console.warn(
+      `⚠️ Rebuild failed; serving the ${useLastGood ? 'last-good copy' : 'over-age shared entry'}:`,
+      error
+    )
+    return { data: useLastGood ? lastGood : entry.data, degraded: true }
+  }
+}
+
+/** Test hook: clears the oversize bypass and its log-once flag. */
+export function resetSharedHomepageCacheStateForTests(): void {
+  sharedCacheBypassUntil = 0
+  lastOversizeAt = 0
+  oversizeLogged = false
 }

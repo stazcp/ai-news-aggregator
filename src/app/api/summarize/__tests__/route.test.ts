@@ -560,11 +560,11 @@ describe('/api/summarize', () => {
     })
   })
 
-  it('falls back to the legacy snapshot when the DB has none', async () => {
+  it('resolves only from the shared DB snapshot, never the legacy cache entry', async () => {
     mockGetCachedDbHomepage.mockResolvedValue(null)
     mockStore.set('homepage-result', { value: snapshot(), expiresAt: NOW + 1000 })
     const res = await post(clusterBody())
-    expect(res.status).toBe(200)
-    expect(mockSummarizeCluster).toHaveBeenCalledTimes(1)
+    expect(res.status).toBe(404)
+    expect(mockSummarizeCluster).not.toHaveBeenCalled()
   })
 })

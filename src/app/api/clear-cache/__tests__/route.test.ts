@@ -7,7 +7,13 @@ jest.mock('../../../../lib/cache', () => ({
   clearCacheAll: jest.fn().mockResolvedValue({ memory: 10, shared: 3 }),
 }))
 
+jest.mock('next/cache', () => ({
+  revalidateTag: jest.fn(),
+}))
+
 import { clearCache, clearCacheByPattern, clearCacheAll } from '../../../../lib/cache'
+import { revalidateTag } from 'next/cache'
+const mockRevalidateTag = revalidateTag as jest.MockedFunction<typeof revalidateTag>
 const mockClearCache = clearCache as jest.MockedFunction<typeof clearCache>
 const mockClearCacheByPattern = clearCacheByPattern as jest.MockedFunction<
   typeof clearCacheByPattern
@@ -30,6 +36,7 @@ const expectNothingCleared = () => {
   expect(mockClearCache).not.toHaveBeenCalled()
   expect(mockClearCacheByPattern).not.toHaveBeenCalled()
   expect(mockClearCacheAll).not.toHaveBeenCalled()
+  expect(mockRevalidateTag).not.toHaveBeenCalled()
 }
 
 describe('/api/clear-cache', () => {
@@ -78,6 +85,30 @@ describe('/api/clear-cache', () => {
       expect(data.success).toBe(true)
       expect(data.message).toBe('Cleared cache: 10 memory entries, 3 shared summaries')
       expect(data.result).toEqual({ memory: 10, shared: 3 })
+    })
+
+    it.each([
+      ['all', { all: true }],
+      ['pattern', { pattern: 'news' }],
+      ['memory only', {}],
+    ])('%s also revalidates the shared homepage tag', async (_name, body) => {
+      const response = await POST(createRequest({ ...body, token: 'secret-token' }))
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(mockRevalidateTag).toHaveBeenCalledTimes(1)
+      expect(mockRevalidateTag).toHaveBeenCalledWith('homepage')
+      expect(data.homepageRevalidated).toBe(true)
+    })
+
+    it('reports a failed tag revalidation without failing the clear', async () => {
+      jest.spyOn(console, 'error').mockImplementation(() => {})
+      mockRevalidateTag.mockImplementation(() => {
+        throw new Error('revalidateTag unavailable')
+      })
+      const response = await POST(createRequest({ all: true, token: 'secret-token' }))
+      const data = await response.json()
+      expect(response.status).toBe(200)
+      expect(data.homepageRevalidated).toBe(false)
     })
   })
 

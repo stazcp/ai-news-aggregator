@@ -21,7 +21,10 @@ export default function HomeClient({ initialData }: HomeClientProps) {
   const [isSummaryOpen, setIsSummaryOpen] = useState(false)
 
   // Use React Query for homepage data with initial SSR data
-  const { data: homepageData, isLoading, error, isFetching } = useHomepageData(initialData)
+  const { data: homepageData, isLoading, error, isFetching, failureReason } =
+    useHomepageData(initialData)
+  // A 503 means the server has no snapshot yet; retries continue (bounded)
+  const notReadyYet = (failureReason as { status?: unknown } | null)?.status === 503
 
   // Get data age info for UI indicators
   const dataAge = useMemo(() => {
@@ -96,6 +99,17 @@ export default function HomeClient({ initialData }: HomeClientProps) {
     return (
       <HomeLayout>
         <div className="space-y-8">
+          {notReadyYet && (
+            <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
+              <span>News is not ready yet, retrying…</span>
+              <button
+                onClick={() => window.location.reload()}
+                className="px-3 py-1 bg-primary text-primary-foreground rounded-md hover:bg-primary/90 transition-colors"
+              >
+                Reload
+              </button>
+            </div>
+          )}
           <HomeHeaderSkeleton />
           <NewsListSkeleton />
         </div>

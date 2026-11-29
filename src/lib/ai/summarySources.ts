@@ -1,14 +1,11 @@
 // Resolves what /api/summarize may summarize from the homepage snapshot the
 // server already serves, so prompt text never comes from the request body.
-import { getCachedData } from '@/lib/cache'
 import { getCachedDbHomepage } from '@/lib/homepage/dbHomepage'
 import type { HomepageData } from '@/lib/homepage/homepageGenerator'
 import { buildCategorySummaryPayload, filterByTopic, isUsableClusterSummary } from '@/lib/utils'
 import { sliceWholeCodePoints } from '@/lib/utils/codePoints'
 import { shouldPersistSummaryToCache } from '@/lib/ai/summaryCache'
 import { Article, StoryCluster } from '@/types'
-
-const LEGACY_HOMEPAGE_KEY = 'homepage-result'
 
 export const CLUSTER_SOURCE_ARTICLES = 8
 export const SOURCE_TITLE_MAX_CHARS = 300
@@ -36,23 +33,19 @@ function hasClusters(data: unknown): data is HomepageData {
 }
 
 /**
- * The snapshot the homepage serves: the DB-backed one, else the legacy cache
- * entry (same order as page.tsx). Null when neither exists; throws
- * SnapshotUnavailableError when the DB read failed and no fallback exists.
+ * The snapshot the homepage serves, read through the same shared entry as
+ * page.tsx, so cluster ids match while both reads hit one entry generation (a
+ * revalidation between the page render and this request can change them). Null when the DB holds no stories; throws
+ * SnapshotUnavailableError when the read failed and no fallback exists.
  */
 export async function loadServedSnapshot(): Promise<HomepageData | null> {
-  let dbFailed = false
   try {
     const db = await getCachedDbHomepage()
-    if (hasClusters(db)) return db
+    return hasClusters(db) ? db : null
   } catch (error) {
-    dbFailed = true
     console.warn('⚠️ [Summarize] DB snapshot read failed:', (error as Error)?.message ?? error)
+    throw new SnapshotUnavailableError()
   }
-  const legacy = await getCachedData(LEGACY_HOMEPAGE_KEY)
-  if (hasClusters(legacy)) return legacy
-  if (dbFailed) throw new SnapshotUnavailableError()
-  return null
 }
 
 function clipText(value: unknown, max: number): string {

@@ -221,16 +221,15 @@ describe('resolveClusterSource', () => {
 })
 
 describe('loadServedSnapshot', () => {
-  it('prefers the DB snapshot, then the legacy cache entry', async () => {
+  it('serves the shared DB snapshot the page serves, never the legacy cache entry', async () => {
     const db = snapshot()
     mockGetCachedDbHomepage.mockResolvedValue(db)
     expect(await loadServedSnapshot()).toBe(db)
 
-    const legacy = snapshot()
     mockGetCachedDbHomepage.mockResolvedValue(null)
-    mockGetCachedData.mockResolvedValue(legacy)
-    expect(await loadServedSnapshot()).toBe(legacy)
-    expect(mockGetCachedData).toHaveBeenCalledWith('homepage-result')
+    mockGetCachedData.mockResolvedValue(snapshot())
+    expect(await loadServedSnapshot()).toBeNull()
+    expect(mockGetCachedData).not.toHaveBeenCalledWith('homepage-result')
   })
 
   it('returns null when nothing is served and throws when the DB failed', async () => {
