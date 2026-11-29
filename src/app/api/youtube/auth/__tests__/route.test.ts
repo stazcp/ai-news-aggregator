@@ -14,17 +14,19 @@ describe('/api/youtube/auth', () => {
     process.env = originalEnv
   })
 
-  it('returns 503 with the missing env var names when unconfigured', async () => {
+  it('returns a generic 503 and logs the missing env var names when unconfigured', async () => {
     delete process.env.GOOGLE_CLIENT_ID
     delete process.env.GOOGLE_CLIENT_SECRET
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
 
     const response = await GET()
     const data = await response.json()
 
     expect(response.status).toBe(503)
-    expect(data.error).toContain('GOOGLE_CLIENT_ID')
-    expect(data.error).toContain('GOOGLE_CLIENT_SECRET')
-    expect(data.missing).toEqual(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'])
+    expect(data).toEqual({ error: 'YouTube is not available yet' })
+    expect(JSON.stringify(data)).not.toContain('GOOGLE_')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET'))
+    warn.mockRestore()
   })
 
   it('302-redirects to the Google consent URL and sets a state cookie', async () => {

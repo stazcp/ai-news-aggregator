@@ -94,15 +94,19 @@ describe('/api/youtube/subscriptions', () => {
     process.env = originalEnv
   })
 
-  it('returns 503 naming the missing env vars when OAuth is unconfigured', async () => {
+  it('returns a generic 503 and logs the missing env vars when OAuth is unconfigured', async () => {
     delete process.env.GOOGLE_CLIENT_ID
     delete process.env.GOOGLE_CLIENT_SECRET
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
 
     const response = await GET(createRequest('some-token'))
     const data = await response.json()
 
     expect(response.status).toBe(503)
-    expect(data.missing).toEqual(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'])
+    expect(data).toEqual({ error: 'YouTube is not available yet' })
+    expect(JSON.stringify(data)).not.toContain('GOOGLE_')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET'))
+    warn.mockRestore()
     expect(mockFetchAllSubscriptions).not.toHaveBeenCalled()
   })
 

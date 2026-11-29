@@ -13,15 +13,11 @@ export async function GET() {
     )
   }
 
+  // Variable names are logged server-side only, never returned
   const missing = missingGoogleEnvVars()
   if (missing.length > 0) {
-    return NextResponse.json(
-      {
-        error: `Google OAuth is not configured. Set the following environment variables: ${missing.join(', ')}`,
-        missing,
-      },
-      { status: 503 }
-    )
+    console.warn(`YouTube sign-in unavailable: missing ${missing.join(', ')}`)
+    return NextResponse.json({ error: 'YouTube is not available yet' }, { status: 503 })
   }
 
   const state = randomUUID()

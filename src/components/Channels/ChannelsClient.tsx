@@ -180,9 +180,6 @@ export default function ChannelsClient() {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Record<string, YouTubeChannel> | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
-  // Origin for the setup hint's redirect URI; read after mount so server and
-  // first client render match (no hydration mismatch)
-  const [origin, setOrigin] = useState<string | null>(null)
 
   // Read ?error= from the OAuth callback redirect without triggering server navigation
   useEffect(() => {
@@ -190,9 +187,6 @@ export default function ChannelsClient() {
       const params = new URLSearchParams(window.location.search)
       const err = params.get('error')
       if (err) setAuthError(err)
-    } catch {}
-    try {
-      setOrigin(window.location.origin)
     } catch {}
   }, [])
 
@@ -335,19 +329,10 @@ export default function ChannelsClient() {
     return (
       <ChannelsLayout>
         <Card>
-          <CardContent className="py-8 space-y-4">
-            <h2 className="text-xl font-bold">Google OAuth is not configured</h2>
-            <p className="text-muted-foreground">
-              To connect YouTube, set these environment variables (from a Google Cloud OAuth client
-              with the <code className="text-foreground">youtube.readonly</code>,{' '}
-              <code className="text-foreground">openid</code> and{' '}
-              <code className="text-foreground">email</code> scopes) and restart the app.{' '}
-              <code className="text-foreground">YOUTUBE_OWNER_EMAILS</code> lists the Google
-              accounts allowed to change the channel list:
-            </p>
-            <pre className="rounded-md border bg-muted/50 p-4 text-sm overflow-x-auto">
-              {`GOOGLE_CLIENT_ID=...\nGOOGLE_CLIENT_SECRET=...\nGOOGLE_REDIRECT_URI=${origin ?? '<this site>'}/api/youtube/callback\nYOUTUBE_OWNER_EMAILS=you@example.com`}
-            </pre>
+          {/* Setup steps live in the README; never show env names on the public page */}
+          <CardContent className="py-10 text-center space-y-2">
+            <h2 className="text-xl font-bold">YouTube channels are not available yet</h2>
+            <p className="text-muted-foreground">Please check back later.</p>
           </CardContent>
         </Card>
       </ChannelsLayout>
