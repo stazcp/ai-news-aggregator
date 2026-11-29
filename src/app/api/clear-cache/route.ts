@@ -1,5 +1,7 @@
 import { createHash, timingSafeEqual } from 'crypto'
+import { revalidateTag } from 'next/cache'
 import { clearCache, clearCacheByPattern, clearCacheAll } from '@/lib/cache'
+import { HOMEPAGE_CACHE_TAG } from '@/lib/homepage/cacheTag'
 import { NextRequest, NextResponse } from 'next/server'
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest()
@@ -30,6 +32,20 @@ function checkToken(token: unknown): NextResponse | null {
   return null
 }
 
+/**
+ * Expires the shared homepage snapshot (Next data cache), so the next read
+ * rebuilds it. Clearing memory alone would leave every instance serving it.
+ */
+function revalidateHomepage(): boolean {
+  try {
+    revalidateTag(HOMEPAGE_CACHE_TAG)
+    return true
+  } catch (error) {
+    console.error('Failed to revalidate the homepage cache tag:', error)
+    return false
+  }
+}
+
 // Every branch requires CACHE_CLEAR_TOKEN. Counters, locks and settings are
 // never cleared here: they live in tables no cache clear touches.
 export async function POST(request: NextRequest) {
@@ -46,23 +62,29 @@ export async function POST(request: NextRequest) {
     if (all) {
       // Memory on this instance plus shared summary_cache rows under this environment's prefix
       const result = await clearCacheAll()
+      const homepageRevalidated = revalidateHomepage()
       return NextResponse.json({
         success: true,
         message: `Cleared cache: ${result.memory} memory entries, ${result.shared} shared summaries`,
         result,
+        homepageRevalidated,
       })
     }
     if (typeof pattern === 'string' && pattern) {
       const clearedCount = clearCacheByPattern(pattern)
+      const homepageRevalidated = revalidateHomepage()
       return NextResponse.json({
         success: true,
         message: `Cleared ${clearedCount} cache entries matching pattern: ${pattern}`,
+        homepageRevalidated,
       })
     }
     clearCache()
+    const homepageRevalidated = revalidateHomepage()
     return NextResponse.json({
       success: true,
       message: 'Memory cache cleared successfully',
+      homepageRevalidated,
     })
   } catch (error) {
     console.error('Error clearing cache:', error)

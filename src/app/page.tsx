@@ -1,10 +1,6 @@
-import { getCachedData } from '@/lib/cache'
 import { getCachedDbHomepage } from '@/lib/homepage/dbHomepage'
 import HomeClient from '@/components/HomePage/HomeClient'
 import { HomepageData } from '@/hooks/useHomepageData'
-import { NewsListSkeleton } from '@/components/ui/Skeleton'
-import HomeLayout from '@/components/HomePage/HomeLayout'
-import { Suspense } from 'react'
 import { isProjectPaused } from '@/lib/config/projectState'
 
 export const revalidate = 0
@@ -39,61 +35,32 @@ export default async function Home({
     )
   }
 
-  console.log('🏠 SSR: Loading homepage with initial data...')
+  // Awaited before the first byte, so story HTML is in the first render; the
+  // shared cache keeps this fast. Not ISR yet: useSearchParams (useLazySummary,
+  // TrendingTopicsBar) needs the topic passed as a prop first.
+  const initialData = await loadInitialData()
+  return <HomeClient initialData={initialData} />
+}
 
-  let initialData: HomepageData | null = null
-
-  // DB-backed homepage is the primary read path; the legacy in-memory snapshot remains the fallback
+/** Reads the shared snapshot; undefined makes the client fetch /api/homepage. */
+async function loadInitialData(): Promise<HomepageData | undefined> {
   try {
     const dbHomepage = await getCachedDbHomepage()
-    if (dbHomepage) {
-      console.log('🗄️ SSR: Using DB-backed homepage data')
-      initialData = {
-        ...dbHomepage,
-        fromCache: true,
-        cacheAge: dbHomepage.lastUpdated
-          ? Math.floor((Date.now() - new Date(dbHomepage.lastUpdated).getTime()) / (1000 * 60))
-          : undefined,
-      }
+    if (!dbHomepage) {
+      console.log('🔍 SSR: No homepage data available, client will handle initial load')
+      return undefined
+    }
+    return {
+      ...dbHomepage,
+      fromCache: true,
+      cacheAge: dbHomepage.lastUpdated
+        ? Math.floor((Date.now() - new Date(dbHomepage.lastUpdated).getTime()) / (1000 * 60))
+        : undefined,
     }
   } catch (error) {
-    console.error('❌ SSR: DB homepage read failed, falling back to cache:', error)
+    console.error('❌ SSR: Homepage read failed, client will handle initial load:', error)
+    return undefined
   }
-
-  if (!initialData) {
-    try {
-      const cachedHomepage = await getCachedData('homepage-result')
-
-      if (cachedHomepage) {
-        console.log('📦 SSR: Using cached homepage data')
-        initialData = {
-          ...cachedHomepage,
-          fromCache: true,
-          cacheAge: cachedHomepage.lastUpdated
-            ? Math.floor(
-                (Date.now() - new Date(cachedHomepage.lastUpdated).getTime()) / (1000 * 60)
-              )
-            : undefined,
-        }
-      } else {
-        console.log('🔍 SSR: No cached data available, client will handle initial load')
-      }
-    } catch (error) {
-      console.error('❌ SSR: Failed to get initial data:', error)
-    }
-  }
-
-  return (
-    <Suspense
-      fallback={
-        <HomeLayout>
-          <NewsListSkeleton />
-        </HomeLayout>
-      }
-    >
-      <HomeClient initialData={initialData || undefined} />
-    </Suspense>
-  )
 }
 
 export async function generateMetadata() {

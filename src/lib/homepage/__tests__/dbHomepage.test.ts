@@ -1,10 +1,18 @@
 import {
   DB_BUILD_TIMEOUT_MS,
   DB_READ_ABANDON_MS,
+  HOMEPAGE_CACHE_REVALIDATE_SECONDS,
+  HOMEPAGE_CACHE_TAG,
+  HOMEPAGE_MAX_STALENESS_MS,
+  HOMEPAGE_SHARED_CACHE_MAX_BYTES,
   getCachedDbHomepage,
   getHomepageDataFromDb,
+  getHomepageSnapshot,
+  getMemoDbHomepage,
   mapTrendingTopics,
+  resetSharedHomepageCacheStateForTests,
 } from '../dbHomepage'
+import { unstable_cache } from 'next/cache'
 import { getSql } from '@/lib/evidence/db'
 import { getCachedData, setCachedData, setCachedSummaryIfAbsent } from '@/lib/cache'
 import { buildCategorySummaryPayload, filterByTopic, topicForCategory } from '@/lib/utils'
@@ -14,6 +22,41 @@ import { linkRelatedClusters } from '@/lib/clustering/textCluster'
 import type { StoryCluster } from '@/types'
 
 jest.mock('@/lib/evidence/db')
+// unstable_cache has no cache outside a Next request. mockSharedCache is a
+// fake of the Next data cache's stale-while-revalidate contract (read from
+// unstable-cache.js): a miss runs the build in the foreground and stores its
+// result, a thrown build stores nothing and propagates; a stale hit returns the
+// stored value at once and rebuilds in the background, where a throw is
+// swallowed and the stale value kept; stored values are JSON round-tripped.
+type Build = () => Promise<unknown>
+const fakeDataCache = {
+  entry: null as null | { body: string; storedAt: number },
+  background: [] as Promise<unknown>[],
+  layerError: null as null | Error,
+  writes: 0,
+}
+function fakeStore(value: unknown) {
+  fakeDataCache.entry = { body: JSON.stringify(value), storedAt: Date.now() }
+  fakeDataCache.writes++
+}
+const mockSharedCache = jest.fn(async (build: Build) => {
+  if (fakeDataCache.layerError) throw fakeDataCache.layerError
+  const stored = fakeDataCache.entry
+  if (stored) {
+    if (Date.now() - stored.storedAt > 300_000) {
+      fakeDataCache.background.push(build().then(fakeStore, () => {}))
+    }
+    return JSON.parse(stored.body)
+  }
+  const value = await build()
+  fakeStore(value)
+  return value
+})
+const fakeDataCacheImpl = mockSharedCache.getMockImplementation()!
+jest.mock('next/cache', () => ({
+  unstable_cache: jest.fn((build: Build) => () => mockSharedCache(build)),
+  revalidateTag: jest.fn(),
+}))
 jest.mock('@/lib/cache')
 jest.mock('@/lib/clustering/textCluster', () => ({
   ...jest.requireActual('@/lib/clustering/textCluster'),
@@ -540,40 +583,48 @@ describe('topicForCategory', () => {
   })
 })
 
-describe('getCachedDbHomepage', () => {
+describe('getMemoDbHomepage', () => {
   it('serves the memoized result without touching the DB', async () => {
     const memo = { storyClusters: [], unclusteredArticles: [], topics: [], lastUpdated: 'x' }
-    mockGetCachedData.mockResolvedValueOnce(memo)
+    mockGetCachedData.mockResolvedValueOnce({ builtAt: Date.now(), data: memo })
 
-    const result = await getCachedDbHomepage()
+    const result = await getMemoDbHomepage()
 
     expect(result).toBe(memo)
     expect(mockSql).not.toHaveBeenCalled()
   })
 
   it('memoizes a fresh DB read for 5 minutes', async () => {
-    const result = await getCachedDbHomepage()
+    const result = await getMemoDbHomepage()
 
     expect(result).not.toBeNull()
-    expect(mockSetCachedData).toHaveBeenCalledWith('homepage-db-result', result, 300)
+    expect(mockSetCachedData).toHaveBeenCalledWith(
+      'homepage-db-result',
+      { builtAt: expect.any(Number), data: result },
+      300
+    )
   })
 
   it('memoizes empty DB results as a sentinel and honors it on later reads', async () => {
     clusterRows = []
     memberRows = []
 
-    const first = await getCachedDbHomepage()
+    const first = await getMemoDbHomepage()
     expect(first).toBeNull()
-    expect(mockSetCachedData).toHaveBeenCalledWith('homepage-db-result', 'db-homepage-empty', 300)
+    expect(mockSetCachedData).toHaveBeenCalledWith(
+      'homepage-db-result',
+      { builtAt: expect.any(Number), data: null },
+      300
+    )
 
-    mockGetCachedData.mockResolvedValueOnce('db-homepage-empty')
+    mockGetCachedData.mockResolvedValueOnce({ builtAt: Date.now(), data: null })
     mockSql.mockClear()
-    const second = await getCachedDbHomepage()
+    const second = await getMemoDbHomepage()
     expect(second).toBeNull()
     expect(mockSql).not.toHaveBeenCalled()
   })
 
-  it('serves the last known good snapshot when the DB read fails and no legacy cache exists', async () => {
+  it('serves the last known good snapshot when the DB read fails', async () => {
     const snapshot = { storyClusters: [{ id: 'st-old' }], unclusteredArticles: [], topics: [], lastUpdated: 'x' }
     mockGetCachedData.mockImplementation(async (key: string) => {
       if (key === 'homepage-db-last-good') return snapshot
@@ -581,41 +632,16 @@ describe('getCachedDbHomepage', () => {
     })
     mockSql.mockRejectedValue(new Error('neon unreachable'))
 
-    await expect(getCachedDbHomepage()).resolves.toBe(snapshot)
-    // A failure must never be memoized as empty.
-    expect(mockSetCachedData).not.toHaveBeenCalledWith('homepage-db-result', 'db-homepage-empty', 300)
-  })
-
-  it('rethrows so callers use the legacy cache only when it is actually fresher', async () => {
-    mockGetCachedData.mockImplementation(async (key: string) => {
-      if (key === 'homepage-result') return { lastUpdated: '2026-09-01T10:00:00.000Z' }
-      if (key === 'homepage-db-last-good') return { lastUpdated: '2026-09-01T09:00:00.000Z' }
-      return null
-    })
-    mockSql.mockRejectedValue(new Error('neon unreachable'))
-
-    await expect(getCachedDbHomepage()).rejects.toThrow('neon unreachable')
-  })
-
-  it('serves the snapshot when it is fresher than the legacy cache', async () => {
-    // The legacy cron snapshot lives 12h while ours refreshes hourly, so a
-    // fixed preference either way serves stale data half the time.
-    const snapshot = { lastUpdated: '2026-09-01T10:00:00.000Z' }
-    mockGetCachedData.mockImplementation(async (key: string) => {
-      if (key === 'homepage-result') return { lastUpdated: '2026-08-31T22:00:00.000Z' }
-      if (key === 'homepage-db-last-good') return snapshot
-      return null
-    })
-    mockSql.mockRejectedValue(new Error('neon unreachable'))
-
-    await expect(getCachedDbHomepage()).resolves.toBe(snapshot)
+    await expect(getMemoDbHomepage()).resolves.toBe(snapshot)
+    // A failure must never be memoized, as empty or otherwise.
+    expect(mockSetCachedData).not.toHaveBeenCalledWith('homepage-db-result', expect.anything(), 300)
   })
 
   it('rethrows when the DB fails and nothing cached exists', async () => {
     mockGetCachedData.mockResolvedValue(null)
     mockSql.mockRejectedValue(new Error('neon unreachable'))
 
-    await expect(getCachedDbHomepage()).rejects.toThrow('neon unreachable')
+    await expect(getMemoDbHomepage()).rejects.toThrow('neon unreachable')
   })
 
   it('concurrent memo misses share one DB build', async () => {
@@ -625,9 +651,9 @@ describe('getCachedDbHomepage', () => {
       ).length
 
     const [a, b, c] = await Promise.all([
-      getCachedDbHomepage(),
-      getCachedDbHomepage(),
-      getCachedDbHomepage(),
+      getMemoDbHomepage(),
+      getMemoDbHomepage(),
+      getMemoDbHomepage(),
     ])
 
     expect(a).not.toBeNull()
@@ -636,16 +662,16 @@ describe('getCachedDbHomepage', () => {
     expect(lastSeenQueries()).toBe(1)
 
     // The next miss after the build settles starts a new one
-    await getCachedDbHomepage()
+    await getMemoDbHomepage()
     expect(lastSeenQueries()).toBe(2)
   })
 
   it('a failed shared build rejects every waiter and is not reused', async () => {
     mockSql.mockRejectedValueOnce(new Error('neon unreachable'))
-    const results = await Promise.allSettled([getCachedDbHomepage(), getCachedDbHomepage()])
+    const results = await Promise.allSettled([getMemoDbHomepage(), getMemoDbHomepage()])
     expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
 
-    await expect(getCachedDbHomepage()).resolves.not.toBeNull()
+    await expect(getMemoDbHomepage()).resolves.not.toBeNull()
   })
 
   describe('slow DB reads', () => {
@@ -685,34 +711,34 @@ describe('getCachedDbHomepage', () => {
     it('times out into the last-good copy, and the late success still fills the memo', async () => {
       const release = holdNextQuery()
 
-      const first = getCachedDbHomepage()
+      const first = getMemoDbHomepage()
       await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
       await expect(first).resolves.toBe(snapshot)
       expect(memo.has('homepage-db-result')).toBe(false)
 
       release()
       await jest.advanceTimersByTimeAsync(0)
-      const filled = memo.get('homepage-db-result') as { storyClusters: unknown[] }
+      const filled = (memo.get('homepage-db-result') as { data: { storyClusters: unknown[] } }).data
       expect(filled).toBeTruthy()
       expect(filled.storyClusters.length).toBeGreaterThan(0)
       expect(memo.get('homepage-db-last-good')).toBe(filled)
 
       // The next request is a memo hit: no new queries
       mockSql.mockClear()
-      await expect(getCachedDbHomepage()).resolves.toBe(filled)
+      await expect(getMemoDbHomepage()).resolves.toBe(filled)
       expect(mockSql).not.toHaveBeenCalled()
     })
 
     it('a request during the late read joins it and falls back at once', async () => {
       const release = holdNextQuery()
 
-      const first = getCachedDbHomepage()
+      const first = getMemoDbHomepage()
       await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
       await expect(first).resolves.toBe(snapshot)
 
       // The read has already run its full timeout: no further 15 s wait
       let settled = false
-      const second = getCachedDbHomepage().finally(() => {
+      const second = getMemoDbHomepage().finally(() => {
         settled = true
       })
       await jest.advanceTimersByTimeAsync(0)
@@ -728,11 +754,11 @@ describe('getCachedDbHomepage', () => {
 
     it('a request joining a slow read waits only the remainder of its timeout', async () => {
       const release = holdNextQuery()
-      const first = getCachedDbHomepage()
+      const first = getMemoDbHomepage()
       await jest.advanceTimersByTimeAsync(10_000)
 
       let settled = false
-      const second = getCachedDbHomepage().finally(() => {
+      const second = getMemoDbHomepage().finally(() => {
         settled = true
       })
       await jest.advanceTimersByTimeAsync(4_999)
@@ -748,29 +774,29 @@ describe('getCachedDbHomepage', () => {
 
     it('an abandoned read resolving late does not overwrite what a newer read stored', async () => {
       const releaseOld = holdNextQuery()
-      const first = getCachedDbHomepage()
+      const first = getMemoDbHomepage()
       await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
       await first
       await jest.advanceTimersByTimeAsync(DB_READ_ABANDON_MS)
 
       // A newer read runs and stores real data
-      const newer = await getCachedDbHomepage()
+      const newer = await getMemoDbHomepage()
       expect(newer).not.toBeNull()
-      expect(memo.get('homepage-db-result')).toBe(newer)
+      expect((memo.get('homepage-db-result') as any).data).toBe(newer)
 
       // The abandoned read now finds an empty DB and resolves
       clusterRows = []
       memberRows = []
       releaseOld()
       await jest.advanceTimersByTimeAsync(0)
-      expect(memo.get('homepage-db-result')).toBe(newer)
+      expect((memo.get('homepage-db-result') as any).data).toBe(newer)
       expect(memo.get('homepage-db-last-good')).toBe(newer)
     })
 
     it('with no fallback, a slow read rejects the waiting request instead of hanging', async () => {
       memo.clear()
       const release = holdNextQuery()
-      const pending = getCachedDbHomepage()
+      const pending = getMemoDbHomepage()
       const assertion = expect(pending).rejects.toThrow('timed out')
       await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
       await assertion
@@ -781,12 +807,12 @@ describe('getCachedDbHomepage', () => {
 
     it('stops sharing a read that is still pending after the abandon window', async () => {
       const release = holdNextQuery()
-      const first = getCachedDbHomepage()
+      const first = getMemoDbHomepage()
       await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
       await first
       await jest.advanceTimersByTimeAsync(DB_READ_ABANDON_MS)
 
-      await expect(getCachedDbHomepage()).resolves.not.toBeNull()
+      await expect(getMemoDbHomepage()).resolves.not.toBeNull()
       expect(lastSeenQueries()).toBe(2)
       release()
       await jest.advanceTimersByTimeAsync(0)
@@ -799,12 +825,314 @@ describe('getCachedDbHomepage', () => {
       key === 'homepage-db-last-good-written' ? '1' : null
     )
 
-    await getCachedDbHomepage()
+    await getMemoDbHomepage()
 
     expect(mockSetCachedData).not.toHaveBeenCalledWith(
       'homepage-db-last-good',
       expect.anything(),
       expect.anything()
     )
+  })
+})
+
+describe('getCachedDbHomepage (shared Next data cache)', () => {
+  // Captured before any clearAllMocks: the wrapper is registered at import
+  const registration = (unstable_cache as jest.Mock).mock.calls[0]
+  const sqlReads = () =>
+    mockSql.mock.calls.filter(([strings]) =>
+      (Array.isArray(strings) ? strings.join(' ') : String(strings)).includes('max(last_seen_at)')
+    ).length
+  const ids = (data: unknown) =>
+    (data as { storyClusters: { id: string }[] } | null | undefined)?.storyClusters.map((c) => c.id)
+  const FRESH_IDS = ['st-2', 'st-1']
+  const snapshot = (id: string) => ({
+    storyClusters: [{ id, articles: [] }],
+    unclusteredArticles: [],
+    topics: [],
+    lastUpdated: '2026-08-30T10:30:00.000Z',
+  })
+  /** Puts an entry in the fake data cache as if built (and stored) `ageMs` ago. */
+  const seedEntry = (data: unknown, ageMs: number) => {
+    fakeDataCache.entry = {
+      body: JSON.stringify({ generatedAt: Date.now() - ageMs, data }),
+      storedAt: Date.now() - ageMs,
+    }
+  }
+  const settleBackground = async () => {
+    await Promise.all(fakeDataCache.background.splice(0))
+  }
+  const MIN = 60_000
+  let store: Map<string, unknown>
+
+  beforeEach(() => {
+    resetSharedHomepageCacheStateForTests()
+    mockSharedCache.mockImplementation(fakeDataCacheImpl)
+    fakeDataCache.entry = null
+    fakeDataCache.background = []
+    fakeDataCache.layerError = null
+    fakeDataCache.writes = 0
+    store = new Map()
+    mockGetCachedData.mockImplementation(async (key: string) => store.get(key) ?? null)
+    mockSetCachedData.mockImplementation(async (key: string, value: unknown) => {
+      store.set(key, value)
+    })
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  describe('registration', () => {
+    it('wraps the build once with a 300 s revalidate and the homepage tag', () => {
+      expect(registration).toBeDefined()
+      expect(registration[1][0]).toBe('homepage-db-v1')
+      expect(registration[2]).toEqual({
+        revalidate: HOMEPAGE_CACHE_REVALIDATE_SECONDS,
+        tags: [HOMEPAGE_CACHE_TAG],
+      })
+      expect(HOMEPAGE_CACHE_REVALIDATE_SECONDS).toBe(300)
+      expect(HOMEPAGE_CACHE_TAG).toBe('homepage')
+    })
+
+    it('keys the entry by VERCEL_ENV and branch, so previews never share production’s entry', () => {
+      const saved = { env: process.env.VERCEL_ENV, ref: process.env.VERCEL_GIT_COMMIT_REF }
+      process.env.VERCEL_ENV = 'preview'
+      process.env.VERCEL_GIT_COMMIT_REF = 'perf/page-cache'
+      try {
+        jest.isolateModules(() => {
+          const { unstable_cache: isolated } = require('next/cache')
+          require('../dbHomepage')
+          const calls = (isolated as jest.Mock).mock.calls
+          expect(calls[calls.length - 1][1]).toEqual(['homepage-db-v1', 'preview', 'perf/page-cache'])
+        })
+      } finally {
+        if (saved.env === undefined) delete process.env.VERCEL_ENV
+        else process.env.VERCEL_ENV = saved.env
+        if (saved.ref === undefined) delete process.env.VERCEL_GIT_COMMIT_REF
+        else process.env.VERCEL_GIT_COMMIT_REF = saved.ref
+      }
+    })
+  })
+
+  it('on a miss, stores a value stamped with generatedAt and serves its data', async () => {
+    const before = Date.now()
+    const result = await getCachedDbHomepage()
+    expect(ids(result)).toEqual(FRESH_IDS)
+    const stored = JSON.parse(fakeDataCache.entry!.body)
+    expect(ids(stored.data)).toEqual(FRESH_IDS)
+    expect(stored.generatedAt).toBeGreaterThanOrEqual(before)
+    expect(stored.generatedAt).toBeLessThanOrEqual(Date.now())
+  })
+
+  it('serves a fresh shared entry without touching the DB', async () => {
+    seedEntry(snapshot('st-shared'), MIN)
+    expect(ids(await getCachedDbHomepage())).toEqual(['st-shared'])
+    expect(mockSql).not.toHaveBeenCalled()
+  })
+
+  it('serves a stale entry at once and revalidates it in the background', async () => {
+    seedEntry(snapshot('st-old'), 6 * MIN)
+    expect(ids(await getCachedDbHomepage())).toEqual(['st-old'])
+    await settleBackground()
+    expect(ids(await getCachedDbHomepage())).toEqual(FRESH_IDS)
+  })
+
+  it('an empty rebuild keeps serving the previous entry, even with an empty memo', async () => {
+    seedEntry(snapshot('st-old'), 6 * MIN)
+    clusterRows = []
+    expect(ids(await getCachedDbHomepage())).toEqual(['st-old'])
+    await settleBackground()
+    expect((store.get('homepage-db-result') as any).data).toBeNull()
+    // The instance's memo now says empty; the good shared entry still wins
+    expect(ids(await getCachedDbHomepage())).toEqual(['st-old'])
+    expect(ids(JSON.parse(fakeDataCache.entry!.body).data)).toEqual(['st-old'])
+  })
+
+  it('with an empty memo and no shared entry, serves null without a DB read', async () => {
+    store.set('homepage-db-result', { builtAt: Date.now() - 2 * MIN, data: null })
+    await expect(getCachedDbHomepage()).resolves.toBeNull()
+    expect(mockSql).not.toHaveBeenCalled()
+    expect(fakeDataCache.writes).toBe(0)
+  })
+
+  describe('staleness cap', () => {
+    it('a failed revalidation keeps the entry until the 30 min cap, then it is rebuilt', async () => {
+      seedEntry(snapshot('st-stuck'), 6 * MIN)
+      mockSql.mockRejectedValue(new Error('neon unreachable'))
+      expect(ids(await getCachedDbHomepage())).toEqual(['st-stuck'])
+      await settleBackground()
+      expect(ids(JSON.parse(fakeDataCache.entry!.body).data)).toEqual(['st-stuck'])
+
+      // The DB recovers, but the entry is still stuck and now past the cap
+      if (originalSqlImpl) mockSql.mockImplementation(originalSqlImpl)
+      seedEntry(snapshot('st-stuck'), HOMEPAGE_MAX_STALENESS_MS + MIN)
+      expect(ids(await getCachedDbHomepage())).toEqual(FRESH_IDS)
+    })
+
+    it('past the cap with the DB down and no other copy, the over-age entry beats a blank page', async () => {
+      seedEntry(snapshot('st-stuck'), HOMEPAGE_MAX_STALENESS_MS + MIN)
+      mockSql.mockRejectedValue(new Error('neon unreachable'))
+      expect(ids(await getCachedDbHomepage())).toEqual(['st-stuck'])
+    })
+
+    it('past the cap with an empty DB, still serves the entry, marked degraded', async () => {
+      seedEntry(snapshot('st-stuck'), HOMEPAGE_MAX_STALENESS_MS + MIN)
+      clusterRows = []
+      const result = await getHomepageSnapshot()
+      expect(ids(result.data)).toEqual(['st-stuck'])
+      expect(result.degraded).toBe(true)
+    })
+
+    const at = (id: string, lastUpdated: string) => ({ ...snapshot(id), lastUpdated })
+
+    it('past the cap with the DB down, the over-age entry beats an older last-good copy', async () => {
+      store.set('homepage-db-last-good', at('st-last-good', '2026-11-29T09:00:00.000Z'))
+      seedEntry(at('st-entry', '2026-11-29T09:50:00.000Z'), HOMEPAGE_MAX_STALENESS_MS + MIN)
+      mockSql.mockRejectedValue(new Error('neon unreachable'))
+      const result = await getHomepageSnapshot()
+      expect(ids(result.data)).toEqual(['st-entry'])
+      expect(result.degraded).toBe(true)
+    })
+
+    it('past the cap with the DB down, a newer last-good copy beats the over-age entry', async () => {
+      store.set('homepage-db-last-good', at('st-last-good', '2026-11-29T10:30:00.000Z'))
+      seedEntry(at('st-entry', '2026-11-29T09:50:00.000Z'), HOMEPAGE_MAX_STALENESS_MS + MIN)
+      mockSql.mockRejectedValue(new Error('neon unreachable'))
+      expect(ids((await getHomepageSnapshot()).data)).toEqual(['st-last-good'])
+    })
+
+    it('past the cap with the DB healthy, the rebuilt value is not degraded', async () => {
+      seedEntry(snapshot('st-stuck'), HOMEPAGE_MAX_STALENESS_MS + MIN)
+      const result = await getHomepageSnapshot()
+      expect(ids(result.data)).toEqual(FRESH_IDS)
+      expect(result.degraded).toBe(false)
+    })
+  })
+
+  describe('failed builds', () => {
+    it('a DB failure is never cached and rethrows when nothing else exists', async () => {
+      mockSql.mockRejectedValue(new Error('neon unreachable'))
+      await expect(getCachedDbHomepage()).rejects.toThrow('neon unreachable')
+      expect(fakeDataCache.writes).toBe(0)
+      expect(store.has('homepage-db-result')).toBe(false)
+    })
+
+    it('a DB failure serves the memo before last-good, without a second read', async () => {
+      const memoData = snapshot('st-memo')
+      store.set('homepage-db-result', { builtAt: Date.now() - 2 * MIN, data: memoData })
+      store.set('homepage-db-last-good', snapshot('st-last-good'))
+      mockSql.mockRejectedValue(new Error('neon unreachable'))
+      expect(ids(await getCachedDbHomepage())).toEqual(['st-memo'])
+      expect(sqlReads()).toBe(1)
+    })
+
+    it('a DB failure with no memo serves last-good, degraded, without a second read', async () => {
+      store.set('homepage-db-last-good', snapshot('st-last-good'))
+      mockSql.mockRejectedValue(new Error('neon unreachable'))
+      const result = await getHomepageSnapshot()
+      expect(ids(result.data)).toEqual(['st-last-good'])
+      expect(result.degraded).toBe(true)
+      expect(sqlReads()).toBe(1)
+    })
+
+    it('a fresh shared hit is not degraded', async () => {
+      seedEntry(snapshot('st-shared'), MIN)
+      await expect(getHomepageSnapshot()).resolves.toMatchObject({ degraded: false })
+    })
+  })
+
+  describe('memo reuse inside the build', () => {
+    it('reuses a memo younger than 60 s, stamped with its build time', async () => {
+      const builtAt = Date.now() - 10_000
+      store.set('homepage-db-result', { builtAt, data: snapshot('st-memo') })
+      expect(ids(await getCachedDbHomepage())).toEqual(['st-memo'])
+      expect(mockSql).not.toHaveBeenCalled()
+      expect(JSON.parse(fakeDataCache.entry!.body).generatedAt).toBe(builtAt)
+    })
+
+    it('reads the DB when the memo is older than 60 s', async () => {
+      store.set('homepage-db-result', { builtAt: Date.now() - 61_000, data: snapshot('st-memo') })
+      expect(ids(await getCachedDbHomepage())).toEqual(FRESH_IDS)
+      expect(sqlReads()).toBe(1)
+    })
+
+    it('a shared write that does not land costs one DB read, not one per request', async () => {
+      mockSharedCache.mockImplementation(async (build: Build) => build()) // stores nothing
+      await getCachedDbHomepage()
+      await getCachedDbHomepage()
+      await getCachedDbHomepage()
+      expect(sqlReads()).toBe(1)
+    })
+  })
+
+  describe('oversized values', () => {
+    const hugeTitle = 'x'.repeat(HOMEPAGE_SHARED_CACHE_MAX_BYTES)
+
+    beforeEach(() => {
+      unclusteredRows = [{ ...unclusteredRows[0], title: hugeTitle }]
+    })
+
+    it('are not cached, are still served, bypass the shared cache afterwards and log once', async () => {
+      const warn = console.warn as jest.Mock
+      const first = await getCachedDbHomepage()
+      expect(first?.unclusteredArticles[0].title).toBe(hugeTitle)
+      expect(fakeDataCache.writes).toBe(0)
+
+      mockSharedCache.mockClear()
+      await expect(getCachedDbHomepage()).resolves.toBe(first)
+      expect(mockSharedCache).not.toHaveBeenCalled()
+      expect(warn.mock.calls.filter(([m]) => String(m).includes('bytes (limit'))).toHaveLength(1)
+    })
+
+    it('do not let an older shared entry flap back in after the bypass ends', async () => {
+      jest.useFakeTimers({ now: Date.now() })
+      seedEntry(snapshot('st-old'), 6 * MIN)
+      // Stale hit: the old entry once, while the background build finds it oversized
+      expect(ids(await getCachedDbHomepage())).toEqual(['st-old'])
+      await settleBackground()
+      // Bypass: the memory path serves the new value
+      expect((await getCachedDbHomepage())?.unclusteredArticles[0].title).toBe(hugeTitle)
+
+      // The bypass and the memo both expire; the old entry is still under the cap
+      jest.setSystemTime(Date.now() + 6 * MIN)
+      store.delete('homepage-db-result')
+      const later = await getCachedDbHomepage()
+      expect(later?.unclusteredArticles[0].title).toBe(hugeTitle)
+      await settleBackground()
+    })
+
+    it('a value under the threshold is cached normally', async () => {
+      unclusteredRows = []
+      await getCachedDbHomepage()
+      expect(fakeDataCache.writes).toBe(1)
+    })
+  })
+
+  it('past the revalidate window, serves a memo newer than the shared entry', async () => {
+    seedEntry(snapshot('st-old'), 10 * MIN)
+    store.set('homepage-db-result', { builtAt: Date.now() - 2 * MIN, data: snapshot('st-memo') })
+    expect(ids(await getCachedDbHomepage())).toEqual(['st-memo'])
+    await settleBackground()
+  })
+
+  describe('last-good from shared hits', () => {
+    it('writes the last-good copy on a valid shared hit', async () => {
+      seedEntry(snapshot('st-shared'), MIN)
+      await getCachedDbHomepage()
+      expect(ids(store.get('homepage-db-last-good') as any)).toEqual(['st-shared'])
+      expect(store.get('homepage-db-last-good-written')).toBe('1')
+    })
+
+    it('is throttled by the hourly marker', async () => {
+      seedEntry(snapshot('st-shared'), MIN)
+      store.set('homepage-db-last-good-written', '1')
+      await getCachedDbHomepage()
+      expect(store.has('homepage-db-last-good')).toBe(false)
+    })
+  })
+
+  it('falls back to the memory path when the cache layer itself fails', async () => {
+    fakeDataCache.layerError = new Error('Invariant: incrementalCache missing')
+    expect(ids(await getCachedDbHomepage())).toEqual(FRESH_IDS)
   })
 })

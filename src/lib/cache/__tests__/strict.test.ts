@@ -269,10 +269,32 @@ describe('cache module store selection', () => {
       await expect(cache.getCachedData('homepage-db-last-good')).resolves.toEqual({ snapshot: 1 })
       await expect(cache.getCachedData('homepage-db-result')).resolves.toEqual({ memo: 1 })
       await expect(cache.getCachedData('news=x-0')).resolves.toBeNull()
+      // The last-good copy survives the purge (see the next test)
       await expect(cache.clearCacheAll()).resolves.toEqual({
-        memory: cache.MEMORY_CACHE_MAX_ENTRIES,
+        memory: cache.MEMORY_CACHE_MAX_ENTRIES - 1,
         shared: 0,
       })
+    })
+
+    it('no purge removes the homepage last-good copy, so a clear during an outage cannot blank the page', async () => {
+      const cache = loadCache({ CACHE_PREFIX: 'test:' })
+      const fill = async () => {
+        await cache.setCachedData('homepage-db-last-good', { snapshot: 1 }, 86400)
+        await cache.setCachedData('homepage-db-last-good-written', '1', 3600)
+        await cache.setCachedData('homepage-db-result', { memo: 1 }, 300)
+      }
+      for (const purge of [
+        () => cache.clearCache(),
+        () => cache.clearCacheByPattern('homepage'),
+        () => cache.clearCacheAll(),
+      ]) {
+        await fill()
+        await purge()
+        await expect(cache.getCachedData('homepage-db-last-good')).resolves.toEqual({ snapshot: 1 })
+        // The memo and the refresh marker go, so the next good read refreshes the copy
+        await expect(cache.getCachedData('homepage-db-result')).resolves.toBeNull()
+        await expect(cache.getCachedData('homepage-db-last-good-written')).resolves.toBeNull()
+      }
     })
 
     it('still expires exempt keys by TTL', async () => {

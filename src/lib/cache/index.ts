@@ -274,10 +274,19 @@ export async function setCachedSummaryIfAbsent(
 
 // ---- Purge ----
 
+/**
+ * Generic keys no purge removes: the homepage last-good copy is what an
+ * instance serves while the DB is down, so clearing the cache during an outage
+ * must not blank the page. Its TTL still expires it.
+ */
+export const CLEAR_PRESERVED_KEYS: ReadonlySet<string> = new Set(['homepage-db-last-good'])
+
 function clearMemoryWhere(match: (key: string) => boolean): number {
   let cleared = 0
+  const preserved = new Set([...CLEAR_PRESERVED_KEYS].map((key) => prefixKey(key)))
   for (const map of [memoryCache, localSummaries]) {
     for (const key of [...map.keys()]) {
+      if (map === memoryCache && preserved.has(key)) continue
       if (match(key)) {
         map.delete(key)
         cleared++

@@ -1,5 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { HomepageData as BaseHomepageData } from '@/lib/homepage/homepageGenerator'
 
 export interface HomepageData extends BaseHomepageData {
@@ -7,30 +6,43 @@ export interface HomepageData extends BaseHomepageData {
   cacheAge?: number
 }
 
-export function useHomepageData(initialData?: HomepageData) {
-  const queryClient = useQueryClient()
+/** Longest wait between retries a 503's Retry-After can ask for. */
+export const MAX_RETRY_AFTER_MS = 15_000
+/** Retries of a 503 before giving up (each waits Retry-After, capped). */
+export const MAX_UNAVAILABLE_RETRIES = 3
 
-  const query = useQuery({
+export class HomepageFetchError extends Error {
+  constructor(
+    readonly status: number,
+    /** Retry-After in ms, capped at MAX_RETRY_AFTER_MS; undefined when absent or invalid. */
+    readonly retryAfterMs?: number
+  ) {
+    super(`Failed to fetch homepage data: ${status}`)
+    this.name = 'HomepageFetchError'
+  }
+}
+
+/** Retry-After in seconds (the only form the API sends) to ms, capped. */
+export function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined
+  const seconds = Number(value)
+  if (!Number.isFinite(seconds) || seconds < 0) return undefined
+  return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS)
+}
+
+export function useHomepageData(initialData?: HomepageData) {
+  return useQuery({
     queryKey: ['homepage-data'],
     queryFn: async (): Promise<HomepageData> => {
       console.log('🔄 Fetching homepage data from API...')
 
-      const response = await fetch('/api/homepage', {
-        headers: {
-          'Cache-Control': 'no-cache',
-        },
-      })
+      const response = await fetch('/api/homepage')
 
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-
-        // Handle 503 - data is being refreshed
-        if (response.status === 503 && errorData.refreshing) {
-          console.log('⏳ Data is being refreshed, will retry automatically...')
-          throw new Error('DATA_REFRESHING')
-        }
-
-        throw new Error(`Failed to fetch homepage data: ${response.status} ${response.statusText}`)
+        throw new HomepageFetchError(
+          response.status,
+          parseRetryAfter(response.headers.get('Retry-After'))
+        )
       }
 
       const data = await response.json()
@@ -76,65 +88,26 @@ export function useHomepageData(initialData?: HomepageData) {
       return false
     },
 
-    // Retry configuration
-    retry: (failureCount, error: any) => {
-      // Special handling for data refresh in progress (503)
-      if (error?.message === 'DATA_REFRESHING') {
-        // Retry up to 5 times for refresh scenarios (can take 30-60 seconds)
-        if (failureCount < 5) {
-          console.log(`🔄 Waiting for data refresh (attempt ${failureCount + 1}/5)`)
-          return true
-        }
-      }
-
-      // Don't retry 4xx errors (client errors) except 503
-      if (error?.status >= 400 && error?.status < 500 && error?.status !== 503) {
-        console.log('❌ Client error, not retrying')
-        return false
-      }
-
-      // Retry network errors up to 3 times with exponential backoff
-      if (failureCount < 3) {
-        console.log(`🔄 Retrying homepage fetch (attempt ${failureCount + 1}/3)`)
-        return true
-      }
-
-      return false
-    },
-
-    retryDelay: (attemptIndex, error: any) => {
-      // For refresh scenarios, use fixed 10-second intervals
-      if (error?.message === 'DATA_REFRESHING') {
-        return 10000 // 10 seconds between retries
-      }
-      // For other errors, exponential backoff
-      return Math.min(1000 * 2 ** attemptIndex, 30000)
-    },
+    // The provider's default notifies only on data/error/isLoading, which would
+    // hide the not-ready line (failureReason) and the refetch indicator.
+    notifyOnChangeProps: ['data', 'error', 'isLoading', 'isFetching', 'failureReason'],
+    retry: homepageRetry,
+    retryDelay: homepageRetryDelay,
   })
+}
 
-  // Handle data changes with useEffect (replaces onSuccess/onError)
-  useEffect(() => {
-    if (query.data) {
-      console.log('✅ Homepage data updated successfully')
+/** 503s retry per Retry-After (bounded); other 4xx never; the rest 3 times. */
+export function homepageRetry(failureCount: number, error: unknown): boolean {
+  if (error instanceof HomepageFetchError) {
+    if (error.status === 503) return failureCount < MAX_UNAVAILABLE_RETRIES
+    if (error.status >= 400 && error.status < 500) return false
+  }
+  return failureCount < 3
+}
 
-      // If we got fresh data, invalidate related queries to trigger updates
-      if (!query.data.fromCache) {
-        console.log('🔄 Fresh data received, invalidating related queries')
-        queryClient.invalidateQueries({
-          queryKey: ['news'],
-          refetchType: 'none', // Don't refetch, just mark as stale
-        })
-        queryClient.invalidateQueries({
-          queryKey: ['summary'],
-          refetchType: 'none',
-        })
-      }
-    }
-
-    if (query.error) {
-      console.error('❌ Failed to fetch homepage data:', query.error)
-    }
-  }, [query.data, query.error, queryClient])
-
-  return query
+export function homepageRetryDelay(attemptIndex: number, error: unknown): number {
+  if (error instanceof HomepageFetchError && error.status === 503) {
+    return error.retryAfterMs ?? Math.min(1000 * 2 ** attemptIndex, MAX_RETRY_AFTER_MS)
+  }
+  return Math.min(1000 * 2 ** attemptIndex, 30000)
 }
