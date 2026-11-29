@@ -1,5 +1,6 @@
 import {
   articleBody,
+  articleSourceSlug,
   chunkText,
   contentHash,
   isSlimRawJson,
@@ -9,6 +10,7 @@ import {
   toDate,
 } from '../persist'
 import { Article } from '@/types'
+import { sourceSlug } from '../sourceSlug'
 
 function makeArticle(url: string): Article {
   return {
@@ -38,6 +40,57 @@ describe('contentHash', () => {
 })
 
 describe('articleBody', () => {
+  it.each(['…', '...'])('drops a description that is the content truncated with "%s"', (ellipsis) => {
+    const article = makeArticle('https://example.com/a')
+    article.content = 'The full video description goes on and on for a while.'
+    article.description = `The full video description goes on${ellipsis}`
+    expect(articleBody(article)).toBe(article.content)
+  })
+
+  it('keeps the full text over a truncated copy of equal length', () => {
+    const article = makeArticle('https://example.com/a')
+    article.content = 'Same text'
+    article.description = 'Same text…'
+    expect(articleBody(article)).toBe('Same text')
+  })
+
+  it('keeps a truncated description whose text appears mid-content, not as its prefix', () => {
+    const article = makeArticle('https://example.com/a')
+    article.content = 'Intro sentence. The full video description goes on and on.'
+    article.description = 'The full video description…'
+    expect(articleBody(article)).toBe(`${article.description}\n\n${article.content}`)
+  })
+
+  it('drops an RSS teaser that appears verbatim inside the content markup (as on main)', () => {
+    const article = makeArticle('https://example.com/a')
+    article.description = 'Lead text...'
+    article.content = '<p>Lead text...</p>'
+    expect(articleBody(article)).toBe('<p>Lead text...</p>')
+  })
+
+  it('keeps only the full description for a video (300-char cut + full text)', () => {
+    const full = 'word '.repeat(400).trim()
+    const cut = full.slice(0, 300)
+    const article = makeArticle('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+    article.description = `${cut.slice(0, cut.lastIndexOf(' ')).trimEnd()}…`
+    article.content = full
+    expect(articleBody(article)).toBe(full)
+  })
+
+  it('keeps a short "AI…" description when the content only mentions AI mid-text', () => {
+    const article = makeArticle('https://example.com/a')
+    article.description = 'AI…'
+    article.content = 'Regulators discussed how AI models are trained.'
+    expect(articleBody(article)).toBe(`AI…\n\n${article.content}`)
+  })
+
+  it('keeps both when a truncated description is not a lead of the content', () => {
+    const article = makeArticle('https://example.com/a')
+    article.content = 'Completely different body text.'
+    article.description = 'Some other teaser…'
+    expect(articleBody(article)).toBe('Some other teaser…\n\nCompletely different body text.')
+  })
+
   it('keeps the full content when the description is its lead paragraph', () => {
     const article = makeArticle('https://example.com/a')
     article.description = 'short desc'
@@ -307,6 +360,38 @@ describe('slimRawJson', () => {
   it('is idempotent: its own output round-trips as already slim', () => {
     expect(isSlimRawJson(JSON.parse(JSON.stringify(slimRawJson(full))))).toBe(true)
   })
+
+  describe('YouTube videos', () => {
+    const video: Article = {
+      ...makeArticle('https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+      id: 'video-dQw4w9WgXcQ',
+      content: 'video description',
+      urlToImage: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      category: 'AI',
+      sourceType: 'video',
+      videoId: 'dQw4w9WgXcQ',
+    }
+
+    it('keeps sourceType and videoId through the stored JSON round trip', () => {
+      // Same path as the INSERT: sanitize, slim, serialize; then read back
+      const stored = JSON.parse(JSON.stringify(slimRawJson(sanitizeArticleText(video))))
+      expect(stored.sourceType).toBe('video')
+      expect(stored.videoId).toBe('dQw4w9WgXcQ')
+      expect(stored).not.toHaveProperty('content')
+      expect(isSlimRawJson(stored)).toBe(true)
+    })
+
+    it('re-slimming stored video raw_json keeps the video fields', () => {
+      const stored = JSON.parse(JSON.stringify(slimRawJson(video)))
+      expect(JSON.parse(JSON.stringify(slimRawJson(stored)))).toEqual(stored)
+    })
+
+    it('adds no keys to RSS articles', () => {
+      const slim = JSON.parse(JSON.stringify(slimRawJson(makeArticle('https://example.com/a'))))
+      expect(slim).not.toHaveProperty('sourceType')
+      expect(slim).not.toHaveProperty('videoId')
+    })
+  })
 })
 
 describe('isSlimRawJson', () => {
@@ -338,5 +423,28 @@ describe('toDate', () => {
   it('falls back to now for a missing or invalid date', () => {
     expect(toDate('', now)).toBe(now.toISOString())
     expect(toDate('garbage', now)).toBe(now.toISOString())
+  })
+})
+
+describe('articleSourceSlug', () => {
+  it('slugs RSS articles by outlet as before', () => {
+    expect(articleSourceSlug(makeArticle('https://www.reuters.com/world/x'))).toBe(
+      sourceSlug('Test', ['https://example.com', 'https://www.reuters.com/world/x'])
+    )
+  })
+
+  it('slugs a video by its channel, not by youtube.com', () => {
+    const video: Article = {
+      ...makeArticle('https://www.youtube.com/watch?v=dQw4w9WgXcQ'),
+      source: { name: 'Alpha', url: 'https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa' },
+      sourceType: 'video',
+      videoId: 'dQw4w9WgXcQ',
+    }
+    const other: Article = {
+      ...video,
+      source: { name: 'Beta', url: 'https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb' },
+    }
+    expect(articleSourceSlug(video)).toBe('youtube-ucaaaaaaaaaaaaaaaaaaaaaa')
+    expect(articleSourceSlug(other)).not.toBe(articleSourceSlug(video))
   })
 })

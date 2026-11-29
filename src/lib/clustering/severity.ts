@@ -1,4 +1,5 @@
 import { StoryCluster } from '@/types'
+import { categoryVoters } from './categoryVoters'
 import { ENV_DEFAULTS, envNumber } from '@/lib/config/env'
 import rssConfig from '../news/rss-feeds.json'
 
@@ -23,9 +24,10 @@ export function computeSeverity(c: StoryCluster): {
 } {
   const articles = c.articles || []
 
-  // Tally article categories to find dominant one
+  // Tally article categories to find dominant one (videos only count when
+  // the cluster has nothing else)
   const counts = new Map<string, number>()
-  for (const a of articles) {
+  for (const a of categoryVoters(articles)) {
     if (a.category) counts.set(a.category, (counts.get(a.category) || 0) + 1)
   }
 

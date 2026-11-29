@@ -1,4 +1,18 @@
-import { dominantCategory, matchClustersToStories } from '../clusterPersist'
+import { dominantCategory, matchClustersToStories, storyCategory } from '../clusterPersist'
+import type { Article } from '@/types'
+
+function member(category: string, sourceType?: 'rss' | 'video'): Article {
+  return {
+    id: `${category}-${sourceType ?? 'rss'}-${Math.random()}`,
+    title: 't',
+    url: 'https://example.com',
+    urlToImage: '',
+    publishedAt: '2026-11-28T00:00:00.000Z',
+    source: { name: 's', url: '' },
+    category,
+    ...(sourceType ? { sourceType } : {}),
+  }
+}
 
 describe('matchClustersToStories', () => {
   it('reuses a story when overlap meets half of the smaller member set', () => {
@@ -138,5 +152,27 @@ describe('dominantCategory', () => {
   it('ignores missing categories and returns null when none exist', () => {
     expect(dominantCategory(['Tech', undefined, null, 'Tech'])).toBe('Tech')
     expect(dominantCategory([undefined, null])).toBeNull()
+  })
+})
+
+describe('storyCategory', () => {
+  it('ignores videos when the story has a non-video member', () => {
+    // Without the exclusion 'AI' would win on count (2 vs 1)
+    expect(
+      storyCategory([member('AI', 'video'), member('AI', 'video'), member('World News')])
+    ).toBe('World News')
+  })
+
+  it('does not let a video win an alphabetical tie', () => {
+    expect(storyCategory([member('AI', 'video'), member('Technology')])).toBe('Technology')
+  })
+
+  it('falls back to the videos when every member is a video', () => {
+    expect(storyCategory([member('AI', 'video'), member('AI', 'video')])).toBe('AI')
+  })
+
+  it('treats explicit rss and missing members like before', () => {
+    expect(storyCategory([member('Tech', 'rss'), undefined, member('Tech')])).toBe('Tech')
+    expect(storyCategory([undefined])).toBeNull()
   })
 })

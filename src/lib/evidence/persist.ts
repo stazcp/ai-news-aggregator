@@ -3,7 +3,7 @@ import { Article } from '@/types'
 import { ENV_DEFAULTS, envInt } from '@/lib/config/env'
 import { getSql } from './db'
 import { embedTexts } from './embeddings'
-import { sourceSlug } from './sourceSlug'
+import { articleSourceSlug } from './sourceSlug'
 import { sliceWholeCodePoints, stripUnstorable } from '@/lib/utils/codePoints'
 
 export interface PersistResult {
@@ -24,6 +24,8 @@ const MAX_CHUNKS_PER_ARTICLE = 2
 // Slim raw_json contract: article metadata the thesis-tracker needs beyond the
 // dedicated columns (image + original source object). Body text lives ONLY in
 // articles.body — content/description are dropped here by design.
+// sourceType/videoId keep a YouTube video identifiable as a video once stored
+// (absent on RSS articles; JSON serialization drops the undefined keys).
 const SLIM_RAW_KEYS = [
   'id',
   'title',
@@ -34,6 +36,8 @@ const SLIM_RAW_KEYS = [
   'publishedAt',
   'source',
   'category',
+  'sourceType',
+  'videoId',
 ] as const
 const SLIM_SOURCE_KEYS = ['name', 'url'] as const
 
@@ -54,6 +58,8 @@ export function slimRawJson(article: Article): SlimRawJson {
     publishedAt: article.publishedAt,
     source: { name: article.source?.name, url: article.source?.url },
     category: article.category,
+    sourceType: article.sourceType,
+    videoId: article.videoId,
   }
 }
 
@@ -71,6 +77,9 @@ export function isSlimRawJson(raw: unknown): boolean {
   if (typeof source !== 'object') return false
   return Object.keys(source).every((k) => (SLIM_SOURCE_KEYS as readonly string[]).includes(k))
 }
+
+// Shared with scripts/backfill-source-slugs.ts so a re-slug matches ingest
+export { articleSourceSlug }
 
 export function contentHash(article: Article): string {
   return createHash('sha256').update(article.url.trim()).digest('hex')
@@ -137,7 +146,20 @@ export function articleBody(article: Article): string {
   const parts = [...new Set([article.description, article.content].filter(Boolean) as string[])]
   // Drop any part fully contained in a longer one (description is often the
   // lead paragraph of content) — keep the longer text, never the shorter.
-  const kept = parts.filter((p) => !parts.some((q) => q !== p && q.includes(p)))
+  // A truncated lead ("…" / "..." appended, e.g. a video's card blurb) is
+  // dropped when a full (non-truncated) part starts with its text before the
+  // ellipsis, or contains it verbatim (as on RSS feeds that repeat the
+  // teaser inside the content markup); the full text always wins.
+  const ELLIPSIS = /(?:…|\.\.\.)$/
+  const isTruncated = (p: string) => ELLIPSIS.test(p)
+  const core = (p: string) => p.replace(ELLIPSIS, '').trimEnd()
+  const covers = (q: string, p: string): boolean => {
+    if (isTruncated(p)) return !isTruncated(q) && (q.startsWith(core(p)) || q.includes(p))
+    // Strictly longer, so a full text never loses to its own truncated copy
+    if (isTruncated(q)) return core(q).length > p.length && core(q).includes(p)
+    return q.includes(p)
+  }
+  const kept = parts.filter((p) => !parts.some((q) => q !== p && covers(q, p)))
   return kept.join('\n\n').trim() || article.title
 }
 
@@ -264,7 +286,7 @@ export async function persistArticles(articles: Article[]): Promise<PersistResul
     INSERT INTO articles (source, url, title, category, published_at, body, raw_json, content_hash)
     SELECT s, u, t, c, p::timestamptz, b, r::jsonb, h
     FROM unnest(
-      ${fresh.map(([, a]) => sourceSlug(a.source.name, [a.source.url, a.url]))}::text[],
+      ${fresh.map(([, a]) => articleSourceSlug(a))}::text[],
       ${fresh.map(([, a]) => a.url)}::text[],
       ${fresh.map(([, a]) => a.title)}::text[],
       ${fresh.map(([, a]) => a.category)}::text[],

@@ -9,6 +9,7 @@ import {
   getHomepageDataFromDb,
   getHomepageSnapshot,
   getMemoDbHomepage,
+  mapArticleRow,
   mapTrendingTopics,
   resetSharedHomepageCacheStateForTests,
 } from '../dbHomepage'
@@ -516,6 +517,87 @@ describe('category digest seeding', () => {
       JSON.stringify(digest),
       3600
     )
+  })
+})
+
+describe('mapArticleRow', () => {
+  type Row = Parameters<typeof mapArticleRow>[0]
+  const baseRow = (raw: unknown): Row => ({
+    id: 'row-1',
+    title: 'A video',
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    source: 'some-channel',
+    category: 'AI',
+    published_at: '2026-11-28T10:00:00.000Z',
+    body: 'desc',
+    raw_json: raw,
+  })
+  const videoRaw = {
+    id: 'video-dQw4w9WgXcQ',
+    urlToImage: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+    source: { name: 'Some Channel', url: 'https://www.youtube.com/channel/UCx' },
+    category: 'AI',
+    sourceType: 'video',
+    videoId: 'dQw4w9WgXcQ',
+  }
+
+  it('maps stored sourceType and videoId back onto the article', () => {
+    const article = mapArticleRow(baseRow(videoRaw))
+    expect(article.sourceType).toBe('video')
+    expect(article.videoId).toBe('dQw4w9WgXcQ')
+    expect(article.urlToImage).toBe(videoRaw.urlToImage)
+    expect(article.source.name).toBe('Some Channel')
+  })
+
+  it('accepts the rss source type', () => {
+    expect(mapArticleRow(baseRow({ sourceType: 'rss' })).sourceType).toBe('rss')
+  })
+
+  it.each([
+    ['unknown string', 'podcast'],
+    ['wrong case', 'VIDEO'],
+    ['number', 1],
+    ['object', { type: 'video' }],
+  ])('drops a sourceType that is a %s', (_label, value) => {
+    const article = mapArticleRow(baseRow({ ...videoRaw, sourceType: value }))
+    expect(article).not.toHaveProperty('sourceType')
+    expect(article).not.toHaveProperty('videoId')
+  })
+
+  it.each([
+    ['too short', 'dQw4w9WgXc'],
+    ['too long', 'dQw4w9WgXcQx'],
+    ['bad characters', 'dQw4w9<b>cQ'],
+    ['a URL', 'https://evil.example/x'],
+    ['whitespace padded', ' dQw4w9WgXcQ'],
+    ['non-string', 12345678901],
+  ])('drops a videoId that is %s', (_label, value) => {
+    const article = mapArticleRow(baseRow({ ...videoRaw, videoId: value }))
+    expect(article).not.toHaveProperty('videoId')
+    expect(article.sourceType).toBe('video')
+  })
+
+  it('accepts an 11-character videoId using every allowed character class', () => {
+    expect(mapArticleRow(baseRow({ ...videoRaw, videoId: 'aZ09_-aZ09_' })).videoId).toBe(
+      'aZ09_-aZ09_'
+    )
+  })
+
+  it.each([
+    ['rss', 'rss'],
+    ['missing', undefined],
+    ['invalid', 'podcast'],
+  ])('keeps videoId only on videos (sourceType %s drops it)', (_label, sourceType) => {
+    const article = mapArticleRow(baseRow({ ...videoRaw, sourceType }))
+    expect(article).not.toHaveProperty('videoId')
+  })
+
+  it('leaves RSS rows and pruned (null) raw_json without the video keys', () => {
+    for (const raw of [{ urlToImage: 'https://example.com/i.jpg' }, null]) {
+      const article = mapArticleRow(baseRow(raw))
+      expect(article).not.toHaveProperty('sourceType')
+      expect(article).not.toHaveProperty('videoId')
+    }
   })
 })
 

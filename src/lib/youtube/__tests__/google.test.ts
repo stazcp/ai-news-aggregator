@@ -59,15 +59,18 @@ describe('lib/youtube/google', () => {
   })
 
   describe('buildAuthUrl', () => {
-    it('builds a consent URL with the youtube.readonly scope and online access', () => {
+    it('builds a consent URL with youtube.readonly + openid email scopes and online access', () => {
       const url = new URL(buildAuthUrl('my-state'))
       expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth')
       expect(url.searchParams.get('client_id')).toBe('client-id')
       expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:3000/api/youtube/callback')
       expect(url.searchParams.get('response_type')).toBe('code')
-      expect(url.searchParams.get('scope')).toBe(YOUTUBE_READONLY_SCOPE)
+      expect(url.searchParams.get('scope')!.split(' ').sort()).toEqual(
+        ['email', 'openid', YOUTUBE_READONLY_SCOPE].sort()
+      )
       expect(url.searchParams.get('state')).toBe('my-state')
       expect(url.searchParams.get('access_type')).toBe('online')
+      expect(url.searchParams.get('prompt')).toBe('consent select_account')
     })
 
     it('throws a typed 503 error when env is unset', () => {
@@ -196,10 +199,20 @@ describe('lib/youtube/google', () => {
   })
 
   describe('verifyAccessToken', () => {
-    it('accepts a live token issued to this OAuth client', async () => {
-      mockFetch.mockResolvedValueOnce(jsonResponse({ aud: 'client-id', expires_in: '3000' }))
+    it('accepts a live token issued to this OAuth client and returns its identity', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({
+          aud: 'client-id',
+          expires_in: '3000',
+          email: 'owner@example.com',
+          email_verified: 'true',
+        })
+      )
 
-      await expect(verifyAccessToken('secret-token-value')).resolves.toBe(true)
+      await expect(verifyAccessToken('secret-token-value')).resolves.toEqual({
+        email: 'owner@example.com',
+        emailVerified: true,
+      })
       // Token is sent in the POST body, never in the URL
       const [url, init] = mockFetch.mock.calls[0]
       expect(url).toBe(GOOGLE_OAUTH_TOKENINFO_URL)
@@ -209,24 +222,59 @@ describe('lib/youtube/google', () => {
     })
 
     it('rejects tokens issued to a different client (aud mismatch)', async () => {
-      mockFetch.mockResolvedValueOnce(jsonResponse({ aud: 'someone-elses-client' }))
-      await expect(verifyAccessToken('token')).resolves.toBe(false)
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ aud: 'someone-elses-client', email: 'a@b.c', email_verified: 'true' })
+      )
+      await expect(verifyAccessToken('token')).resolves.toBeNull()
     })
 
     it('rejects invalid/expired tokens (non-OK tokeninfo response)', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ error: 'invalid_token' }, 400))
-      await expect(verifyAccessToken('token')).resolves.toBe(false)
+      await expect(verifyAccessToken('token')).resolves.toBeNull()
     })
 
     it('rejects when OAuth is unconfigured', async () => {
       delete process.env.GOOGLE_CLIENT_ID
-      await expect(verifyAccessToken('token')).resolves.toBe(false)
+      await expect(verifyAccessToken('token')).resolves.toBeNull()
       expect(mockFetch).not.toHaveBeenCalled()
     })
 
     it('throws a typed 502 error when Google is unreachable', async () => {
       mockFetch.mockRejectedValueOnce(new Error('network down'))
       await expect(verifyAccessToken('token')).rejects.toBeInstanceOf(GoogleApiError)
+    })
+
+    it('accepts the boolean form of email_verified', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ aud: 'client-id', email: 'owner@example.com', email_verified: true })
+      )
+      await expect(verifyAccessToken('token')).resolves.toEqual({
+        email: 'owner@example.com',
+        emailVerified: true,
+      })
+    })
+
+    it.each([
+      ['false string', 'false'],
+      ['false boolean', false],
+      ['missing', undefined],
+      ['unexpected value', 'yes'],
+    ])('reports the email unverified when email_verified is %s', async (_label, value) => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({ aud: 'client-id', email: 'owner@example.com', email_verified: value })
+      )
+      await expect(verifyAccessToken('token')).resolves.toEqual({
+        email: 'owner@example.com',
+        emailVerified: false,
+      })
+    })
+
+    it('returns a null email for tokens granted without the email scope', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ aud: 'client-id', email_verified: 'true' }))
+      await expect(verifyAccessToken('token')).resolves.toEqual({
+        email: null,
+        emailVerified: false,
+      })
     })
   })
 })

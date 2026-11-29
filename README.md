@@ -132,6 +132,20 @@ CACHE_PREFIX=dev:
 # Required to use /api/clear-cache at all: every request must carry this token
 CACHE_CLEAR_TOKEN=your_cache_clear_token
 
+# Optional: YouTube channel picker (/channels). A Google Cloud OAuth client with
+# the youtube.readonly, openid and email scopes; the redirect URI is this site's
+# origin + /api/youtube/callback (e.g. http://localhost:3000/api/youtube/callback).
+GOOGLE_CLIENT_ID=your_google_client_id
+GOOGLE_CLIENT_SECRET=your_google_client_secret
+GOOGLE_REDIRECT_URI=http://localhost:3000/api/youtube/callback
+# Only the configured owner can change the channel list (and list subscriptions):
+# comma-separated Google account emails (trimmed, case-insensitive, plain ASCII
+# only; the email must be verified by Google). Unset or empty = refused (403).
+# YouTube Brand Accounts sign in with their own address, which looks like
+# ...@pages.plusgoogle.com rather than your Gmail address. If you are refused,
+# the /channels page shows "Signed in as <address>": add that address here.
+YOUTUBE_OWNER_EMAILS=you@example.com
+
 # Optional: Summaries UX
 # When true (default), summaries are requested manually via a compact button
 # and the summary card shrinks to fit its content until the summary is loaded.
@@ -203,6 +217,10 @@ The app is highly configurable through environment variables:
 - `GET /api/summarize` - Generate AI summary for articles
 - `POST /api/clear-cache` - Clear the in-memory cache and shared summary cache, and revalidate the shared homepage snapshot (tag `homepage`) (requires `CACHE_CLEAR_TOKEN`). After a clear, other instances and the CDN can serve the previous snapshot for up to about 6 minutes
 - `GET /api/resolve-image` - Resolve and normalize image URLs
+- `GET /api/youtube/auth`, `GET /api/youtube/callback` - Google sign-in for the channel picker (short-lived access token in an httpOnly cookie)
+- `GET /api/youtube/subscriptions` - List the signed-in owner's subscriptions (only the configured owner; stores nothing)
+- `GET /api/youtube/channels` - Read the saved channel list
+- `PUT /api/youtube/channels` - Replace the saved channel list (only the configured owner: the signed-in account's verified email must be in `YOUTUBE_OWNER_EMAILS`)
 
 ## 📈 Performance
 

@@ -1,6 +1,6 @@
 import './load-env'
 import { getSql } from '@/lib/evidence/db'
-import { sourceSlug } from '@/lib/evidence/sourceSlug'
+import { articleSourceSlug } from '@/lib/evidence/sourceSlug'
 
 // Rewrites articles.source to the normalized slug, recomputed from raw_json
 // (which preserves the original source name + URLs). Idempotent: rows whose
@@ -22,6 +22,7 @@ async function main() {
         raw_json->'source'->>'name' AS name,
         raw_json->'source'->>'url'  AS source_url,
         raw_json->>'url'            AS article_url,
+        raw_json->>'sourceType'     AS source_type,
         url
       FROM articles
       WHERE id > ${lastId}
@@ -38,11 +39,18 @@ async function main() {
     const changed = rows
       .map((r) => ({
         id: r.id as string,
-        slug: sourceSlug((r.name as string | null) ?? (r.source as string), [
-          r.source_url as string | null,
-          r.article_url as string | null,
-          r.url as string,
-        ]),
+        // Same rule as ingest (persistArticles), so videos keep per-channel slugs
+        slug: articleSourceSlug(
+          {
+            sourceType: r.source_type,
+            source: {
+              name: (r.name as string | null) ?? (r.source as string),
+              url: r.source_url as string | null,
+            },
+            url: r.article_url as string | null,
+          },
+          [r.url as string]
+        ),
         current: r.source as string,
       }))
       .filter((r) => r.slug !== r.current)

@@ -8,6 +8,7 @@ import { TOPIC_KEYWORDS, matchesTopic } from '../topics'
 import { linkRelatedClusters } from '../clustering/textCluster'
 import type { HomepageData } from './homepageGenerator'
 import { Article, StoryCluster } from '@/types'
+import { readStoredMediaFields } from '../youtube/constants'
 
 // Stories younger than this (by cluster last_seen_at / article published_at) are shown
 const STORY_WINDOW_HOURS = 48
@@ -85,6 +86,8 @@ interface SlimRawJson {
   imageHeight?: number
   source?: { name?: string; url?: string }
   category?: string
+  sourceType?: unknown
+  videoId?: unknown
 }
 
 function toIso(value: string | Date | null | undefined): string {
@@ -118,6 +121,9 @@ export function mapArticleRow(row: ArticleRow): Article {
       ? { name: raw.source.name, url: raw.source.url || '' }
       : { name: row.source, url: '' },
     category: row.category || raw.category || '',
+    // raw_json is stored data: only a known sourceType, and a well-formed
+    // videoId on a video, come back; absent keys stay absent (RSS rows unchanged)
+    ...readStoredMediaFields(raw),
   }
 }
 

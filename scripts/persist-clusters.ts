@@ -8,6 +8,7 @@ import { ENV_DEFAULTS, envBool, envInt, envNumber } from '@/lib/config/env'
 import { persistClusters } from '@/lib/evidence/clusterPersist'
 import { getSql } from '@/lib/evidence/db'
 import { generateSummaries } from '@/lib/evidence/storySummaries'
+import { toClusterArticle, type ClusterArticleRow } from '@/lib/evidence/clusterInput'
 
 // Runs the in-memory clustering engine over the evidence DB's recent articles
 // and persists the snapshot as long-lived stories (stable ids via member
@@ -18,43 +19,6 @@ process.env.CLUSTER_SUMMARIZE_TOP_N ??= '0'
 
 const WINDOW_HOURS = 48
 const ARTICLE_LIMIT = 2000 // matches the feed pipeline's NEWS_GLOBAL_LIMIT scale
-
-interface ArticleRow {
-  id: string
-  title: string
-  body: string
-  url: string
-  category: string | null
-  published_at: string
-  source: string
-  raw_json: {
-    urlToImage?: string
-    imageWidth?: number
-    imageHeight?: number
-    source?: { name?: string; url?: string }
-  } | null
-}
-
-// Rebuild clustering-engine input from the slim DB representation. The DB id
-// (ev-…) doubles as the in-memory Article.id, so cluster membership maps back
-// to rows trivially; the stored body stands in for the feed description.
-function toArticle(row: ArticleRow): Article {
-  return {
-    id: row.id,
-    title: row.title,
-    description: row.body,
-    url: row.url,
-    urlToImage: row.raw_json?.urlToImage || '',
-    imageWidth: row.raw_json?.imageWidth,
-    imageHeight: row.raw_json?.imageHeight,
-    publishedAt: new Date(row.published_at).toISOString(),
-    source: {
-      name: row.raw_json?.source?.name || row.source,
-      url: row.raw_json?.source?.url || '',
-    },
-    category: row.category || 'Other',
-  }
-}
 
 // One cheap authenticated call up front: some networks are blocked outright at
 // Groq's edge (403 for every request), which the engine's per-seed error
@@ -132,8 +96,8 @@ async function main() {
     WHERE published_at > now() - make_interval(hours => ${WINDOW_HOURS})
     ORDER BY published_at DESC
     LIMIT ${ARTICLE_LIMIT}
-  `) as unknown as ArticleRow[]
-  const articles = rows.map(toArticle)
+  `) as unknown as ClusterArticleRow[]
+  const articles = rows.map(toClusterArticle)
   console.log(`loaded ${articles.length} articles from the last ${WINDOW_HOURS}h, clustering…`)
 
   const groqOk = await groqReachable()

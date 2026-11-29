@@ -6,10 +6,16 @@ jest.mock('../../../../../lib/youtube/google', () => {
   return {
     ...actual,
     fetchAllSubscriptions: jest.fn(),
+    verifyAccessToken: jest.fn(),
   }
 })
 
-import { fetchAllSubscriptions, GoogleApiError } from '../../../../../lib/youtube/google'
+import {
+  fetchAllSubscriptions,
+  GoogleApiError,
+  verifyAccessToken,
+} from '../../../../../lib/youtube/google'
+const mockVerifyAccessToken = verifyAccessToken as jest.MockedFunction<typeof verifyAccessToken>
 const mockFetchAllSubscriptions = fetchAllSubscriptions as jest.MockedFunction<
   typeof fetchAllSubscriptions
 >
@@ -30,7 +36,58 @@ describe('/api/youtube/subscriptions', () => {
       GOOGLE_CLIENT_ID: 'test-client-id',
       GOOGLE_CLIENT_SECRET: 'test-client-secret',
       GOOGLE_REDIRECT_URI: 'http://localhost:3000/api/youtube/callback',
+      YOUTUBE_OWNER_EMAILS: 'owner@example.com',
     }
+    mockVerifyAccessToken.mockResolvedValue({ email: 'owner@example.com', emailVerified: true })
+  })
+
+  describe('owner check', () => {
+    it('refuses a signed-in non-owner with 403 and their own address, without calling YouTube', async () => {
+      mockVerifyAccessToken.mockResolvedValue({ email: 'Other@Example.com', emailVerified: true })
+
+      const response = await GET(createRequest('some-token'))
+      const data = await response.json()
+
+      expect(response.status).toBe(403)
+      expect(data.reason).toBe('not_owner')
+      expect(data.signedInAs).toBe('Other@Example.com')
+      expect(mockFetchAllSubscriptions).not.toHaveBeenCalled()
+    })
+
+    it('refuses an unverified email without echoing it', async () => {
+      mockVerifyAccessToken.mockResolvedValue({ email: 'owner@example.com', emailVerified: false })
+
+      const response = await GET(createRequest('some-token'))
+      const data = await response.json()
+
+      expect(response.status).toBe(403)
+      expect(data.reason).toBe('email_unverified')
+      expect(data).not.toHaveProperty('signedInAs')
+      expect(mockFetchAllSubscriptions).not.toHaveBeenCalled()
+    })
+
+    it('returns 401 for an invalid session before revealing owner configuration', async () => {
+      delete process.env.YOUTUBE_OWNER_EMAILS
+      mockVerifyAccessToken.mockResolvedValue(null)
+
+      const response = await GET(createRequest('some-token'))
+      const data = await response.json()
+
+      expect(response.status).toBe(401)
+      expect(data).not.toHaveProperty('missing')
+      expect(mockFetchAllSubscriptions).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 naming YOUTUBE_OWNER_EMAILS when unset, for a valid session', async () => {
+      delete process.env.YOUTUBE_OWNER_EMAILS
+
+      const response = await GET(createRequest('some-token'))
+      const data = await response.json()
+
+      expect(response.status).toBe(403)
+      expect(data.missing).toEqual(['YOUTUBE_OWNER_EMAILS'])
+      expect(mockFetchAllSubscriptions).not.toHaveBeenCalled()
+    })
   })
 
   afterAll(() => {
@@ -76,6 +133,7 @@ describe('/api/youtube/subscriptions', () => {
     })
     expect(mockFetchAllSubscriptions).toHaveBeenCalledWith('secret-access-token')
     expect(JSON.stringify(data)).not.toContain('secret-access-token')
+    expect(response.headers.get('cache-control')).toBe('no-store')
   })
 
   it('returns 401 and clears the cookie when Google rejects the token', async () => {
@@ -91,6 +149,18 @@ describe('/api/youtube/subscriptions', () => {
     const cookie = response.cookies.get('yt_access_token')
     expect(cookie!.value).toBe('')
     expect(cookie!.maxAge).toBe(0)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+  })
+
+  it('returns 429 with no-store on a quota error', async () => {
+    mockFetchAllSubscriptions.mockRejectedValue(
+      new GoogleApiError(403, 'YouTube subscriptions request failed (HTTP 403)', 'quotaExceeded')
+    )
+
+    const response = await GET(createRequest('some-token'))
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('cache-control')).toBe('no-store')
   })
 
   it('returns 502 on other Google failures', async () => {
@@ -103,6 +173,7 @@ describe('/api/youtube/subscriptions', () => {
     const data = await response.json()
 
     expect(response.status).toBe(502)
+    expect(response.headers.get('cache-control')).toBe('no-store')
     expect(data.error).toBe('Failed to fetch YouTube subscriptions')
     expect(JSON.stringify(consoleSpy.mock.calls)).not.toContain('some-token')
 

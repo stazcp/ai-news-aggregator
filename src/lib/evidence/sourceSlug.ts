@@ -164,3 +164,46 @@ export function sourceSlug(name: string, urls: (string | null | undefined)[] = [
   const fromName = slugFromName(name ?? '')
   return fromName ? applyAlias(fromName) : 'unknown'
 }
+
+const YOUTUBE_CHANNEL_PATH = /^\/channel\/(UC[A-Za-z0-9_-]{22})\/?$/
+
+/**
+ * Outlet slug for a YouTube video: one outlet per channel, so two channels
+ * never count as a single source. Prefers the stable channel id from the
+ * channel URL (youtube.com/channel/UC…), else the channel title; always
+ * prefixed `youtube-`. Already in canonical (kebab) form, so re-slugging it
+ * with sourceSlug is a no-op.
+ */
+export function videoSourceSlug(channelUrl: string | null | undefined, channelName: string): string {
+  let channelId: string | null = null
+  try {
+    const url = new URL(channelUrl || '')
+    const host = url.hostname.toLowerCase().replace(/^www\./, '')
+    const match = host === 'youtube.com' ? url.pathname.match(YOUTUBE_CHANNEL_PATH) : null
+    channelId = match ? match[1] : null
+  } catch {}
+  const slug = kebab(`youtube ${channelId ?? channelName ?? ''}`)
+  return slug || 'youtube'
+}
+
+/** The fields articleSourceSlug reads (an Article, or a stored row rebuilt into this shape). */
+export interface SlugInput {
+  /** Untrusted when read from storage: only the exact value 'video' selects the channel rule */
+  sourceType?: unknown
+  source?: { name?: string | null; url?: string | null } | null
+  url?: string | null
+}
+
+/**
+ * articles.source for an article: the outlet slug, or for a YouTube video the
+ * channel (every video URL is on youtube.com, so the URL cannot tell channels
+ * apart). extraUrls are further fallbacks for the outlet rule only.
+ */
+export function articleSourceSlug(
+  article: SlugInput,
+  extraUrls: (string | null | undefined)[] = []
+): string {
+  const name = article.source?.name ?? ''
+  if (article.sourceType === 'video') return videoSourceSlug(article.source?.url, name)
+  return sourceSlug(name, [article.source?.url, article.url, ...extraUrls])
+}

@@ -1,5 +1,6 @@
 import { StoryCluster } from '@/types'
 import { dropSingleSourceClusters, outletFromSource } from '../sourceDiversity'
+import { videoSourceSlug } from '@/lib/evidence/sourceSlug'
 
 function makeCluster(title: string, ids: string[]): StoryCluster {
   return { clusterTitle: title, articleIds: ids }
@@ -50,5 +51,28 @@ describe('outletFromSource', () => {
 
   it('normalizes a legacy raw feed title to its outlet', () => {
     expect(outletFromSource('World - CBSNews.com')).toBe('cbsnews')
+  })
+})
+
+describe('YouTube channel outlets', () => {
+  const chA = videoSourceSlug('https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa', 'Alpha')
+  const chB = videoSourceSlug('https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb', 'Beta')
+
+  it('re-slugs a stored channel slug to itself (outletFromSource is a no-op)', () => {
+    expect(outletFromSource(chA)).toBe(chA)
+    expect(outletFromSource(chB)).toBe(chB)
+    expect(outletFromSource(videoSourceSlug('', 'Some Channel'))).toBe('youtube-some-channel')
+  })
+
+  it('counts two channels as two outlets, one channel as one', () => {
+    const outletById = new Map([
+      ['v1', outletFromSource(chA)],
+      ['v2', outletFromSource(chB)],
+      ['v3', outletFromSource(chA)],
+    ])
+    const outletOf = (id: string) => outletById.get(id)
+    const twoChannels = makeCluster('two', ['v1', 'v2'])
+    const oneChannel = makeCluster('one', ['v1', 'v3'])
+    expect(dropSingleSourceClusters([twoChannels, oneChannel], outletOf)).toEqual([twoChannels])
   })
 })

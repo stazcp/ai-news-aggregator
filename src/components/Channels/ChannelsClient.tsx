@@ -13,6 +13,79 @@ type SubscriptionsResult =
   | { kind: 'ok'; channels: YouTubeChannel[] }
   | { kind: 'unauthorized' }
   | { kind: 'unconfigured' }
+  | { kind: 'forbidden'; refusal: Refusal }
+
+/** A 401/403 from the YouTube API routes, as shown to the user. */
+interface Refusal {
+  status: number
+  message: string
+  reason?: string
+  signedInAs?: string
+}
+
+const RECONNECT_HREF = '/api/youtube/auth'
+
+// The OAuth callback redirects with ?error=<code>. Only these fixed messages
+// are ever shown; the raw query value is never rendered.
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  project_paused: 'The project is paused, so YouTube sign-in is disabled.',
+  not_configured: 'Google sign-in is not configured on this site.',
+  oauth_denied: 'Google sign-in was cancelled or access was not granted.',
+  missing_code: 'The sign-in response from Google was incomplete.',
+  state_mismatch: 'The sign-in session expired or did not match. Please start again.',
+  token_exchange_failed: 'Google did not complete the sign-in.',
+}
+const GENERIC_AUTH_ERROR_MESSAGE = 'Sign-in failed.'
+
+export function authErrorMessage(code: string): string {
+  return Object.prototype.hasOwnProperty.call(AUTH_ERROR_MESSAGES, code)
+    ? AUTH_ERROR_MESSAGES[code]
+    : GENERIC_AUTH_ERROR_MESSAGE
+}
+
+async function readRefusal(response: Response, fallback: string): Promise<Refusal> {
+  const data = await response.json().catch(() => ({}))
+  return {
+    status: response.status,
+    message: typeof data?.error === 'string' && data.error ? data.error : fallback,
+    reason: typeof data?.reason === 'string' ? data.reason : undefined,
+    signedInAs: typeof data?.signedInAs === 'string' ? data.signedInAs : undefined,
+  }
+}
+
+/** Error thrown by a failed save; carries the refusal for 401/403 responses. */
+class SaveError extends Error {
+  readonly refusal?: Refusal
+  constructor(message: string, refusal?: Refusal) {
+    super(message)
+    this.name = 'SaveError'
+    this.refusal = refusal
+  }
+}
+
+// Signing in again can help when the session is the problem or another
+// account could pass; site configuration refusals get no reconnect link
+const RECONNECT_REASONS = new Set(['not_owner', 'email_missing', 'email_unverified'])
+
+function RefusalNotice({ refusal }: { refusal: Refusal }) {
+  const canReconnect =
+    refusal.status === 401 || (refusal.reason !== undefined && RECONNECT_REASONS.has(refusal.reason))
+  return (
+    <span className="text-sm text-red-600 dark:text-red-400">
+      {refusal.reason === 'not_owner' && refusal.signedInAs
+        ? `Signed in as ${refusal.signedInAs}; this account cannot edit the list.`
+        : refusal.message}
+      {canReconnect && (
+        <>
+          {' '}
+          <a href={RECONNECT_HREF} className="underline underline-offset-2 font-medium">
+            Reconnect with Google
+          </a>
+        </>
+      )}
+    </span>
+  )
+}
 
 function useSubscriptions() {
   return useQuery({
@@ -20,6 +93,12 @@ function useSubscriptions() {
     queryFn: async (): Promise<SubscriptionsResult> => {
       const response = await fetch('/api/youtube/subscriptions')
       if (response.status === 401) return { kind: 'unauthorized' }
+      if (response.status === 403) {
+        return {
+          kind: 'forbidden',
+          refusal: await readRefusal(response, 'This account cannot use the channel picker.'),
+        }
+      }
       if (response.status === 503) return { kind: 'unconfigured' }
       if (!response.ok) {
         throw new Error(`Failed to load subscriptions: ${response.status}`)
@@ -101,6 +180,9 @@ export default function ChannelsClient() {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<Record<string, YouTubeChannel> | null>(null)
   const [authError, setAuthError] = useState<string | null>(null)
+  // Origin for the setup hint's redirect URI; read after mount so server and
+  // first client render match (no hydration mismatch)
+  const [origin, setOrigin] = useState<string | null>(null)
 
   // Read ?error= from the OAuth callback redirect without triggering server navigation
   useEffect(() => {
@@ -108,6 +190,9 @@ export default function ChannelsClient() {
       const params = new URLSearchParams(window.location.search)
       const err = params.get('error')
       if (err) setAuthError(err)
+    } catch {}
+    try {
+      setOrigin(window.location.origin)
     } catch {}
   }, [])
 
@@ -129,9 +214,13 @@ export default function ChannelsClient() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ channels }),
       })
+      if (response.status === 401 || response.status === 403) {
+        const refusal = await readRefusal(response, 'Your YouTube session cannot save the list.')
+        throw new SaveError(refusal.message, refusal)
+      }
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.error || `Failed to save selection: ${response.status}`)
+        throw new SaveError(errorData.error || `Failed to save selection: ${response.status}`)
       }
       const data = await response.json().catch(() => ({}))
       return Array.isArray(data.channels) ? data.channels : channels
@@ -250,11 +339,14 @@ export default function ChannelsClient() {
             <h2 className="text-xl font-bold">Google OAuth is not configured</h2>
             <p className="text-muted-foreground">
               To connect YouTube, set these environment variables (from a Google Cloud OAuth client
-              with the <code className="text-foreground">youtube.readonly</code> scope) and restart
-              the app:
+              with the <code className="text-foreground">youtube.readonly</code>,{' '}
+              <code className="text-foreground">openid</code> and{' '}
+              <code className="text-foreground">email</code> scopes) and restart the app.{' '}
+              <code className="text-foreground">YOUTUBE_OWNER_EMAILS</code> lists the Google
+              accounts allowed to change the channel list:
             </p>
             <pre className="rounded-md border bg-muted/50 p-4 text-sm overflow-x-auto">
-              {'GOOGLE_CLIENT_ID=...\nGOOGLE_CLIENT_SECRET=...\nGOOGLE_REDIRECT_URI=http://localhost:3000/api/youtube/callback'}
+              {`GOOGLE_CLIENT_ID=...\nGOOGLE_CLIENT_SECRET=...\nGOOGLE_REDIRECT_URI=${origin ?? '<this site>'}/api/youtube/callback\nYOUTUBE_OWNER_EMAILS=you@example.com`}
             </pre>
           </CardContent>
         </Card>
@@ -275,12 +367,28 @@ export default function ChannelsClient() {
             </p>
             {authError && (
               <p className="text-sm text-red-600 dark:text-red-400">
-                Connection failed: {authError}. Please try again.
+                {authErrorMessage(authError)} Please try again.
               </p>
             )}
             <Button asChild>
               <a href="/api/youtube/auth">Connect YouTube</a>
             </Button>
+          </CardContent>
+        </Card>
+      </ChannelsLayout>
+    )
+  }
+
+  if (subscriptionsQuery.data?.kind === 'forbidden') {
+    return (
+      <ChannelsLayout>
+        <Card>
+          <CardContent className="py-10 text-center space-y-4">
+            <Youtube className="size-10 mx-auto text-red-500" />
+            <h2 className="text-xl font-bold">This account cannot manage the channel list</h2>
+            <p className="max-w-md mx-auto">
+              <RefusalNotice refusal={subscriptionsQuery.data.refusal} />
+            </p>
           </CardContent>
         </Card>
       </ChannelsLayout>
@@ -338,13 +446,16 @@ export default function ChannelsClient() {
             {saveMutation.isSuccess && (
               <span className="text-sm text-green-600 dark:text-green-400">Saved</span>
             )}
-            {saveMutation.isError && (
-              <span className="text-sm text-red-600 dark:text-red-400">
-                {saveMutation.error instanceof Error
-                  ? saveMutation.error.message
-                  : 'Failed to save'}
-              </span>
-            )}
+            {saveMutation.isError &&
+              (saveMutation.error instanceof SaveError && saveMutation.error.refusal ? (
+                <RefusalNotice refusal={saveMutation.error.refusal} />
+              ) : (
+                <span className="text-sm text-red-600 dark:text-red-400">
+                  {saveMutation.error instanceof Error
+                    ? saveMutation.error.message
+                    : 'Failed to save'}
+                </span>
+              ))}
           </div>
           <Button onClick={handleSave} disabled={saveMutation.isPending || selected === null}>
             Save selection

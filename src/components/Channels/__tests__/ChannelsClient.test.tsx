@@ -4,7 +4,7 @@
 import React from 'react'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import ChannelsClient from '../ChannelsClient'
+import ChannelsClient, { authErrorMessage } from '../ChannelsClient'
 import { YouTubeChannel } from '../../../types'
 
 // next/link renders a plain anchor in tests, but next/navigation is unused here.
@@ -38,12 +38,15 @@ function mockApi({
   selection = [] as YouTubeChannel[],
   selectionStatus = 200,
   onPut = jest.fn(),
+  subscriptionsBody = { error: 'nope' } as Record<string, unknown>,
+  putStatus = 200,
+  putBody = null as Record<string, unknown> | null,
 } = {}) {
   mockFetch.mockImplementation(async (input, init) => {
     const url = String(input)
     if (url.includes('/api/youtube/subscriptions')) {
       if (subscriptionsStatus !== 200) {
-        return jsonResponse({ error: 'nope' }, subscriptionsStatus)
+        return jsonResponse(subscriptionsBody, subscriptionsStatus)
       }
       return jsonResponse({ channels: subscriptions })
     }
@@ -51,6 +54,7 @@ function mockApi({
       if (init?.method === 'PUT') {
         const body = JSON.parse(String(init.body))
         onPut(body)
+        if (putStatus !== 200) return jsonResponse(putBody ?? {}, putStatus)
         return jsonResponse({ channels: body.channels })
       }
       if (selectionStatus !== 200) {
@@ -98,7 +102,11 @@ describe('ChannelsClient', () => {
     renderPage()
 
     await screen.findByText('Google OAuth is not configured')
-    expect(screen.getByText(/GOOGLE_CLIENT_ID/).textContent).toContain('GOOGLE_CLIENT_SECRET')
+    const hint = screen.getByText(/GOOGLE_CLIENT_ID/).textContent
+    expect(hint).toContain('GOOGLE_CLIENT_SECRET')
+    // Redirect URI is built from the current origin, never a hard-coded localhost
+    expect(hint).toContain(`GOOGLE_REDIRECT_URI=${window.location.origin}/api/youtube/callback`)
+    expect(hint).toContain('YOUTUBE_OWNER_EMAILS=')
   })
 
   it('shows a Retry card, not the picker, when the stored selection fails to load (5xx)', async () => {
@@ -174,5 +182,112 @@ describe('ChannelsClient', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
     expect(screen.getByText('0 selected')).toBeTruthy()
+  })
+
+  describe('sign-in and owner refusals', () => {
+    afterEach(() => {
+      window.history.replaceState(null, '', '/')
+    })
+
+    it('shows the signed-in address and a reconnect link when not the owner (403)', async () => {
+      mockApi({
+        subscriptionsStatus: 403,
+        subscriptionsBody: {
+          error: 'Only the configured owner can change the channel list.',
+          reason: 'not_owner',
+          signedInAs: 'brand-123@pages.plusgoogle.com',
+        },
+      })
+      renderPage()
+
+      await screen.findByText(
+        /Signed in as brand-123@pages\.plusgoogle\.com; this account cannot edit the list\./
+      )
+      const link = screen.getByRole('link', { name: 'Reconnect with Google' })
+      expect(link.getAttribute('href')).toBe('/api/youtube/auth')
+    })
+
+    it('shows the server message and a reconnect link for other 403 reasons', async () => {
+      mockApi({
+        subscriptionsStatus: 403,
+        subscriptionsBody: {
+          error: 'Your Google account email is not verified, so it cannot change the channel list.',
+          reason: 'email_unverified',
+        },
+      })
+      renderPage()
+
+      await screen.findByText(/email is not verified/)
+      // Another (verified) account may pass
+      expect(screen.getByRole('link', { name: 'Reconnect with Google' })).toBeTruthy()
+    })
+
+    it.each([
+      ['email_missing', true],
+      ['no_owner_configured', false],
+      ['owner_list_invalid', false],
+    ])('reconnect link for a 403 with reason %s: %s', async (reason, shown) => {
+      mockApi({
+        subscriptionsStatus: 403,
+        subscriptionsBody: { error: `refused: ${reason}`, reason },
+      })
+      renderPage()
+
+      await screen.findByText(new RegExp(`refused: ${reason}`))
+      const link = screen.queryByRole('link', { name: 'Reconnect with Google' })
+      expect(link !== null).toBe(shown)
+    })
+
+    it('shows the refusal and a reconnect link when a save is refused', async () => {
+      mockApi({
+        putStatus: 403,
+        putBody: {
+          error: 'Only the configured owner can change the channel list.',
+          reason: 'not_owner',
+          signedInAs: 'someone@example.com',
+        },
+      })
+      renderPage()
+
+      await screen.findByText('Fireship')
+      fireEvent.click(screen.getByRole('button', { name: 'Save selection' }))
+
+      await screen.findByText(/Signed in as someone@example\.com; this account cannot edit the list\./)
+      expect(screen.getByRole('link', { name: 'Reconnect with Google' })).toBeTruthy()
+    })
+
+    it('shows a reconnect link when a save gets 401', async () => {
+      mockApi({ putStatus: 401, putBody: { error: 'YouTube session expired or invalid.' } })
+      renderPage()
+
+      await screen.findByText('Fireship')
+      fireEvent.click(screen.getByRole('button', { name: 'Save selection' }))
+
+      await screen.findByText(/YouTube session expired or invalid\./)
+      expect(screen.getByRole('link', { name: 'Reconnect with Google' })).toBeTruthy()
+    })
+
+    it('maps a known ?error= code to its fixed message', async () => {
+      window.history.replaceState(null, '', '/channels?error=state_mismatch')
+      mockApi({ subscriptionsStatus: 401 })
+      renderPage()
+
+      await screen.findByText(/The sign-in session expired or did not match/)
+    })
+
+    it('never renders an unknown ?error= value', async () => {
+      const injected = 'Your account is locked, call 555-0100'
+      window.history.replaceState(null, '', `/channels?error=${encodeURIComponent(injected)}`)
+      mockApi({ subscriptionsStatus: 401 })
+      renderPage()
+
+      await screen.findByText(/Sign-in failed\./)
+      expect(document.body.textContent).not.toContain(injected)
+    })
+
+    it('authErrorMessage falls back for inherited object keys', () => {
+      expect(authErrorMessage('toString')).toBe('Sign-in failed.')
+      expect(authErrorMessage('__proto__')).toBe('Sign-in failed.')
+    })
   })
 })

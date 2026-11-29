@@ -7,12 +7,19 @@ import {
 } from '@/lib/youtube/google'
 import { YT_ACCESS_TOKEN_COOKIE } from '@/lib/youtube/constants'
 import { isProjectPaused } from '@/lib/config/projectState'
+import { requireChannelOwner } from '@/lib/youtube/ownerAuth'
 
-// List the signed-in user's YouTube subscriptions using the short-lived
+// Every response is per-user (the owner's subscriptions, or why they were
+// refused): never let a cache store or share one
+function noStoreJson(body: unknown, init?: { status?: number }): NextResponse {
+  return NextResponse.json(body, { ...init, headers: { 'Cache-Control': 'no-store' } })
+}
+
+// List the signed-in owner's YouTube subscriptions using the short-lived
 // access token cookie. The token is never logged or returned.
 export async function GET(request: NextRequest) {
   if (isProjectPaused()) {
-    return NextResponse.json(
+    return noStoreJson(
       { error: 'Project paused. YouTube subscriptions have been disabled.' },
       { status: 410 }
     )
@@ -22,7 +29,7 @@ export async function GET(request: NextRequest) {
   // instructions instead of a Connect button that cannot work.
   const missing = missingGoogleEnvVars()
   if (missing.length > 0) {
-    return NextResponse.json(
+    return noStoreJson(
       {
         error: `Google OAuth is not configured. Set the following environment variables: ${missing.join(', ')}`,
         missing,
@@ -31,17 +38,15 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const accessToken = request.cookies.get(YT_ACCESS_TOKEN_COOKIE)?.value
-  if (!accessToken) {
-    return NextResponse.json(
-      { error: 'Not connected to YouTube. Visit /api/youtube/auth to sign in.' },
-      { status: 401 }
-    )
-  }
+  // Owner only: listing spends the project's YouTube API quota, and only the
+  // owner can save a selection from it anyway
+  const refusal = await requireChannelOwner(request)
+  if (refusal) return refusal
+  const accessToken = request.cookies.get(YT_ACCESS_TOKEN_COOKIE)!.value
 
   try {
     const channels = await fetchAllSubscriptions(accessToken)
-    return NextResponse.json({ channels })
+    return noStoreJson({ channels })
   } catch (error) {
     // A 403 with a quota reason is not an auth problem: keep the cookie and
     // surface a retry-later error instead of a misleading re-auth loop.
@@ -51,14 +56,14 @@ export async function GET(request: NextRequest) {
       error.reason &&
       QUOTA_ERROR_REASONS.includes(error.reason)
     ) {
-      return NextResponse.json(
+      return noStoreJson(
         { error: 'YouTube API quota exceeded. Try again later.' },
         { status: 429 }
       )
     }
 
     if (error instanceof GoogleApiError && (error.status === 401 || error.status === 403)) {
-      const response = NextResponse.json(
+      const response = noStoreJson(
         { error: 'YouTube session expired or was revoked. Sign in again via /api/youtube/auth.' },
         { status: 401 }
       )
@@ -75,6 +80,6 @@ export async function GET(request: NextRequest) {
 
     const message = error instanceof GoogleApiError ? error.message : 'unknown error'
     console.error('Failed to fetch YouTube subscriptions:', message)
-    return NextResponse.json({ error: 'Failed to fetch YouTube subscriptions' }, { status: 502 })
+    return noStoreJson({ error: 'Failed to fetch YouTube subscriptions' }, { status: 502 })
   }
 }

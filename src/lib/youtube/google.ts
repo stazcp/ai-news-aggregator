@@ -4,8 +4,8 @@ import {
   GOOGLE_OAUTH_AUTH_URL,
   GOOGLE_OAUTH_TOKEN_URL,
   GOOGLE_OAUTH_TOKENINFO_URL,
+  GOOGLE_OAUTH_SCOPES,
   YOUTUBE_API_BASE,
-  YOUTUBE_READONLY_SCOPE,
 } from './constants'
 import type { YouTubeChannel } from '@/types'
 
@@ -59,7 +59,8 @@ export class GoogleApiError extends Error {
 export const QUOTA_ERROR_REASONS = ['quotaExceeded', 'dailyLimitExceeded', 'rateLimitExceeded', 'userRateLimitExceeded']
 
 /**
- * Build the Google consent URL for the youtube.readonly scope.
+ * Build the Google consent URL for the youtube.readonly scope, plus `openid email`
+ * so the token identifies the signed-in account.
  * access_type=online: no refresh token is issued or stored.
  * Throws GoogleApiError(503) when env vars are unset — callers should pre-check.
  */
@@ -72,10 +73,11 @@ export function buildAuthUrl(state: string): string {
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
     response_type: 'code',
-    scope: YOUTUBE_READONLY_SCOPE,
+    scope: GOOGLE_OAUTH_SCOPES,
     state,
     access_type: 'online',
-    prompt: 'consent',
+    // select_account: a refused account can switch to another without signing out of Google
+    prompt: 'consent select_account',
   })
   return `${GOOGLE_OAUTH_AUTH_URL}?${params.toString()}`
 }
@@ -129,15 +131,24 @@ export async function exchangeCodeForToken(code: string): Promise<GoogleTokenRes
   }
 }
 
+/** Identity of a live access token issued to this app, as reported by tokeninfo. */
+export interface VerifiedGoogleToken {
+  /** Account email, or null when the token was granted without the `email` scope. */
+  email: string | null
+  /** True only when Google reports the email as verified. */
+  emailVerified: boolean
+}
+
 /**
  * Verify that an access token is live and was issued to THIS app's OAuth client
- * (tokeninfo `aud` check). Used as proof of ownership for mutating endpoints.
- * Returns false for invalid/expired/foreign tokens, or when OAuth is unconfigured.
+ * (tokeninfo `aud` check), and return the account identity tokeninfo reports.
+ * Callers decide authorization from the identity (see ownerAuth).
+ * Returns null for invalid/expired/foreign tokens, or when OAuth is unconfigured.
  * Throws GoogleApiError(502) when Google cannot be reached (callers fail closed).
  */
-export async function verifyAccessToken(accessToken: string): Promise<boolean> {
+export async function verifyAccessToken(accessToken: string): Promise<VerifiedGoogleToken | null> {
   const config = getGoogleOAuthConfig()
-  if (!config) return false
+  if (!config) return null
 
   let response: Response
   try {
@@ -152,10 +163,17 @@ export async function verifyAccessToken(accessToken: string): Promise<boolean> {
   }
 
   // Non-OK means the token is invalid or expired
-  if (!response.ok) return false
+  if (!response.ok) return null
 
   const data = await response.json().catch(() => null)
-  return typeof data?.aud === 'string' && data.aud === config.clientId
+  if (typeof data?.aud !== 'string' || data.aud !== config.clientId) return null
+
+  const email = typeof data.email === 'string' && data.email.trim() !== '' ? data.email : null
+  // tokeninfo reports email_verified as the string "true" for access tokens;
+  // accept the boolean form too, and nothing else
+  const emailVerified =
+    email !== null && (data.email_verified === true || data.email_verified === 'true')
+  return { email, emailVerified }
 }
 
 interface SubscriptionItem {
