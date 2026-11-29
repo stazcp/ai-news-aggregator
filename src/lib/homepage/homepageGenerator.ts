@@ -7,6 +7,7 @@ import {
   getSummaryCacheKey,
   SummaryPurpose,
   getClusterSummaryId,
+  getClusterMemberCacheId,
   shouldPersistSummaryToCache,
 } from '../ai/summaryCache'
 import { StoryCluster, Article } from '@/types'
@@ -194,14 +195,19 @@ export async function enrichClustersWithSummaries(
     storyClusters.map(async (cluster) => {
       // Generate unique ID from cluster's article IDs (same as in generateTopStorySummaries)
       const clusterId = getClusterSummaryId(cluster)
-      return {
-        ...cluster,
-        // Preserve existing server-generated summary; otherwise, hydrate from cache if available
-        summary:
-          cluster.summary ||
-          (await getCachedData(getSummaryCacheKey('cluster', clusterId))) ||
-          undefined,
-      }
+      const memberCount = (cluster.articles || []).length
+      // Preserve existing server-generated summary; otherwise, hydrate from
+      // cache: the live summary key (id + member count), then the prewarm key.
+      const summary =
+        cluster.summary ||
+        (memberCount > 0
+          ? await getCachedData(
+              getSummaryCacheKey('cluster', getClusterMemberCacheId(clusterId, memberCount))
+            )
+          : null) ||
+        (await getCachedData(getSummaryCacheKey('cluster', clusterId))) ||
+        undefined
+      return { ...cluster, summary }
     })
   )
 }

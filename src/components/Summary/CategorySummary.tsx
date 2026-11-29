@@ -1,6 +1,11 @@
 import { useEffect, useMemo } from 'react'
 import { StoryCluster } from '@/types'
-import { buildCategorySummaryPayload, parseCategoryDigestSummary, simpleHash } from '@/lib/utils'
+import {
+  buildCategorySummaryPayload,
+  parseCategoryDigestSummary,
+  simpleHash,
+  topicForCategory,
+} from '@/lib/utils'
 import { useLazySummary } from '@/hooks/useLazySummary'
 import { SummaryBase } from './SummaryBase'
 import { AISummaryTitle, Badge, CategorySummaryContentSkeleton } from '@/components/ui'
@@ -31,20 +36,23 @@ export function CategorySummary({
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'trending'
 
-  const payload = useMemo(
-    () =>
-      buildCategorySummaryPayload(
-        isTrending ? "Today's top stories" : slugSource,
-        clusters,
-        [], // No standalone articles - we only summarize clustered stories
-        {
-          maxClusters: 4,
-          maxArticlesPerCluster: 2,
-          maxStandaloneArticles: 0,
-        }
-      ),
-    [clusters, slugSource, isTrending]
-  )
+  // The API accepts only a TOPIC_KEYWORDS key. HomeClient already passes the
+  // canonical topic and clusters filtered by it; this maps any other caller's
+  // topic the same way (identity for a key).
+  const requestTopic = isTrending ? '' : (topicForCategory(slugSource) ?? slugSource)
+  const payload = useMemo(() => {
+    return buildCategorySummaryPayload(
+      isTrending ? "Today's top stories" : requestTopic,
+      clusters,
+      [], // No standalone articles - we only summarize clustered stories
+      {
+        maxClusters: 4,
+        maxArticlesPerCluster: 2,
+        maxStandaloneArticles: 0,
+      }
+    )
+  }, [clusters, requestTopic, isTrending])
+  const payloadId = payload?.id
 
   const mode: 'manual' = 'manual'
 
@@ -54,6 +62,7 @@ export function CategorySummary({
     summary,
     isLoading,
     error,
+    isQuietError,
     topicMatches,
     requestSummary,
     handleRetry,
@@ -65,16 +74,19 @@ export function CategorySummary({
     variant: 'article',
     mode,
     purpose: 'category',
+    topic: requestTopic,
     // Served from the DB: opening the default digest makes no LLM call.
     initialSummary: isTrending ? dailyDigest : undefined,
   })
 
   // Must call all hooks before any early returns
+  // Keyed on the payload id: a new clusters array with the same stories must
+  // not re-trigger it.
   useEffect(() => {
-    if (isSummaryOpen && payload) {
+    if (isSummaryOpen && payloadId) {
       requestSummary()
     }
-  }, [isSummaryOpen, requestSummary, payload])
+  }, [isSummaryOpen, requestSummary, payloadId])
 
   const digest = parseCategoryDigestSummary(summary)
 
@@ -90,11 +102,19 @@ export function CategorySummary({
     ? null
     : `${payload.articleCount} article${payload.articleCount === 1 ? '' : 's'} analyzed`
 
+  // The failure badge is for failed generations only; when no summary is
+  // available right now the panel says so, and Retry stays either way.
   const errorContent = (
-    <div className="inline-flex items-center gap-2">
-      <Badge variant="outline" className="hidden sm:inline-flex text-xs text-destructive">
-        Summary failed
-      </Badge>
+    <div className="inline-flex flex-wrap items-center gap-2">
+      {isQuietError ? (
+        <span className="text-sm text-muted-foreground">
+          {summaryTitle} isn&apos;t available right now.
+        </span>
+      ) : (
+        <Badge variant="outline" className="hidden sm:inline-flex text-xs text-destructive">
+          Summary failed
+        </Badge>
+      )}
       <Button
         size="sm"
         variant="outline"

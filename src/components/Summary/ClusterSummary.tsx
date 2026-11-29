@@ -17,8 +17,16 @@ export default function ClusterSummary({
   eager = false,
   disabled = false,
 }: ClusterSummaryProps) {
-  const { elementRef, isIntersecting, summary, isLoading, error, handleRetry, topicMatches } =
-    useLazySummary({
+  const {
+    elementRef,
+    isIntersecting,
+    summary,
+    isLoading,
+    error,
+    isQuietError,
+    handleRetry,
+    topicMatches,
+  } = useLazySummary({
       cluster,
       eager,
       variant: 'cluster',
@@ -26,6 +34,26 @@ export default function ClusterSummary({
       initialSummary:
         disabled && isUsableClusterSummary(cluster.summary) ? cluster.summary : undefined,
     })
+
+  const headlineFallback = (
+    <p className="text-base leading-relaxed text-muted-foreground">
+      {(cluster.articles || [])
+        .slice(0, 3)
+        .map((a) => a.title)
+        .join(' • ')}
+    </p>
+  )
+
+  const retryButton = (
+    <Button
+      size="sm"
+      variant="outline"
+      onClick={handleRetry}
+      className="border border-destructive/20 text-destructive hover:bg-destructive/10 cursor-pointer"
+    >
+      🔄 Retry summary
+    </Button>
+  )
 
   const headerBadge = (
     <div className="flex items-center gap-2 mb-3">
@@ -45,17 +73,18 @@ export default function ClusterSummary({
       eager={eager}
       headerBadge={headerBadge}
       loadingContent={<CategorySummaryContentSkeleton />}
-      // Summaries no longer retry automatically (each attempt is a paid
-      // generation), so a failure needs a way back or the block just vanishes.
+      // Summaries are not retried automatically (each attempt is a paid
+      // generation), so a failure keeps a way back. When no summary is
+      // available right now (quiet error), the headlines stand in for it.
       errorContent={
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={handleRetry}
-          className="border border-destructive/20 text-destructive hover:bg-destructive/10 cursor-pointer"
-        >
-          🔄 Retry summary
-        </Button>
+        isQuietError ? (
+          <div className="space-y-3">
+            {headlineFallback}
+            {retryButton}
+          </div>
+        ) : (
+          retryButton
+        )
       }
       placeholderContent={
         <p className="text-lg text-muted-foreground">
@@ -75,14 +104,7 @@ export default function ClusterSummary({
         </>
       ) : (
         // Fallback paragraph constructed from top article titles when summary not yet available
-        <div className="prose prose-lg max-w-none">
-          <p className="text-base leading-relaxed text-muted-foreground">
-            {(cluster.articles || [])
-              .slice(0, 3)
-              .map((a) => a.title)
-              .join(' • ')}
-          </p>
-        </div>
+        <div className="prose prose-lg max-w-none">{headlineFallback}</div>
       )}
     </SummaryBase>
   )

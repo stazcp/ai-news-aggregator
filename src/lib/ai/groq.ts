@@ -226,20 +226,24 @@ export async function summarizeArticle(content: string, maxLength: number = 150)
 export async function summarizeCluster(
   articles: Article[],
   length: 'short' | 'long' = 'long',
-  opts?: { fallbackOnLimit?: boolean }
+  opts?: { fallbackOnLimit?: boolean; skipCache?: boolean }
 ): Promise<string> {
   // Callers persisting summaries durably pass fallbackOnLimit: false so a
   // rate/spend limit throws instead of returning joined-headline filler.
   const ALLOW_FALLBACK =
     opts?.fallbackOnLimit ??
     envBool('SUMMARY_FALLBACK_ON_LIMIT', ENV_DEFAULTS.summaryFallbackOnLimit)
+  // skipCache: neither read nor write the article-id keyed cache below.
+  const useCache = !opts?.skipCache
   const isShort = length === 'short'
-  const baseKey = `cluster-summary-${articles
+  // v2: entries written before live summaries were limited to server content
+  // are never read.
+  const baseKey = `cluster-summary-v2-${articles
     .map((a) => a.id)
     .sort()
     .join('-')}`
   const cacheKey = isShort ? `${baseKey}:short` : baseKey
-  const cachedSummary = await getCachedData(cacheKey)
+  const cachedSummary = useCache ? await getCachedData(cacheKey) : null
   if (cachedSummary) {
     console.log('📦 Returning cached cluster summary')
     return cachedSummary
@@ -297,7 +301,7 @@ ${contentToSummarize}
     // "Summary could not be generated." in front of readers for an hour and
     // suppressed the retry that would have fixed it. shouldPersistSummaryToCache
     // already lists this exact string; it just was not consulted here.
-    if (shouldPersistSummaryToCache(summary)) {
+    if (useCache && shouldPersistSummaryToCache(summary)) {
       await setCachedData(cacheKey, summary, 3600) // Cache for 1 hour
     }
     return summary
