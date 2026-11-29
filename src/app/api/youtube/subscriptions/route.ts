@@ -25,17 +25,13 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  // 503 (not 401) when OAuth is unconfigured, so the picker shows setup
-  // instructions instead of a Connect button that cannot work.
+  // 503 (not 401) when OAuth is unconfigured, so the picker shows a neutral
+  // "not available" notice instead of a Connect button that cannot work.
+  // Variable names are logged server-side only, never returned.
   const missing = missingGoogleEnvVars()
   if (missing.length > 0) {
-    return noStoreJson(
-      {
-        error: `Google OAuth is not configured. Set the following environment variables: ${missing.join(', ')}`,
-        missing,
-      },
-      { status: 503 }
-    )
+    console.warn(`YouTube subscriptions unavailable: missing ${missing.join(', ')}`)
+    return noStoreJson({ error: 'YouTube is not available yet' }, { status: 503 })
   }
 
   // Owner only: listing spends the project's YouTube API quota, and only the

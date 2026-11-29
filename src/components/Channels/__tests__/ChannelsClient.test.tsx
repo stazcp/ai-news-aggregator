@@ -97,16 +97,13 @@ describe('ChannelsClient', () => {
     expect(link.getAttribute('href')).toBe('/api/youtube/auth')
   })
 
-  it('shows env setup instructions when OAuth is not configured (503)', async () => {
+  it('shows a neutral notice with no setup details when OAuth is not configured (503)', async () => {
     mockApi({ subscriptionsStatus: 503 })
-    renderPage()
+    const { container } = renderPage()
 
-    await screen.findByText('Google OAuth is not configured')
-    const hint = screen.getByText(/GOOGLE_CLIENT_ID/).textContent
-    expect(hint).toContain('GOOGLE_CLIENT_SECRET')
-    // Redirect URI is built from the current origin, never a hard-coded localhost
-    expect(hint).toContain(`GOOGLE_REDIRECT_URI=${window.location.origin}/api/youtube/callback`)
-    expect(hint).toContain('YOUTUBE_OWNER_EMAILS=')
+    await screen.findByText('YouTube channels are not available yet')
+    expect(container.textContent).not.toMatch(/GOOGLE_|YOUTUBE_OWNER_EMAILS|callback/)
+    expect(screen.queryByRole('link', { name: /Connect/ })).toBeNull()
   })
 
   it('shows a Retry card, not the picker, when the stored selection fails to load (5xx)', async () => {
