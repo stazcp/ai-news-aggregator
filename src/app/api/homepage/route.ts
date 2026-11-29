@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getCachedData } from '@/lib/cache'
-import { refreshCacheInBackground } from '@/lib/homepage/backgroundRefresh'
+import { refreshCacheInBackground, tryAcquireGenerationLock } from '@/lib/homepage/backgroundRefresh'
 import { getCachedDbHomepage } from '@/lib/homepage/dbHomepage'
 import { HomepageData as BaseHomepageData } from '@/lib/homepage/homepageGenerator'
 import { ENV_DEFAULTS, envString } from '@/lib/config/env'
@@ -37,8 +37,9 @@ export async function GET(): Promise<NextResponse<HomepageData | { error: string
     console.log('🏠 Homepage API called')
     const refreshMode = getHomepageRefreshMode()
 
-    // DB-backed homepage is the primary read path; the legacy Redis-cache path
-    // below (with its HOMEPAGE_REFRESH_MODE semantics) remains the fallback.
+    // DB-backed homepage is the primary read path; the legacy snapshot path
+    // below (per-instance memory, with its HOMEPAGE_REFRESH_MODE semantics)
+    // remains the fallback.
     try {
       const dbHomepage = await getCachedDbHomepage()
       if (dbHomepage) {
@@ -106,6 +107,19 @@ export async function GET(): Promise<NextResponse<HomepageData | { error: string
             `Homepage cache is not ready yet. Current homepage refresh mode is "${refreshMode}".`,
         },
         { status: 503, headers: { 'Retry-After': '60' } }
+      )
+    }
+
+    // Fail closed: without the cross-instance lock (held elsewhere, or store
+    // error) this instance does not generate.
+    if (!(await tryAcquireGenerationLock())) {
+      return NextResponse.json(
+        {
+          error: 'Data is being refreshed. Please try again in a moment.',
+          refreshing: true,
+          fromCache: false,
+        },
+        { status: 503, headers: { 'Retry-After': '30' } }
       )
     }
 

@@ -79,7 +79,7 @@ The core intelligence lies in a sophisticated multi-stage clustering system:
 - **RSS Parser** for news collection
 - **Groq AI** for LLM-powered clustering and summarization
 - **Custom TF-IDF** implementation for text similarity
-- **Redis-compatible caching** for performance
+- **Neon Postgres** for the evidence archive, request limits, the summary cache and settings
 
 ### **Key Algorithms**
 
@@ -119,16 +119,17 @@ npm install
 # Required: Groq API key for AI clustering and summarization
 GROQ_API_KEY=your_groq_api_key_here
 
-# Optional: Redis cache (if omitted, app falls back to in-memory cache)
-UPSTASH_REDIS_REST_URL=your_upstash_url
-UPSTASH_REDIS_REST_TOKEN=your_upstash_token
+# Postgres (Neon). Holds the evidence archive and, from migration 006, the
+# /api/summarize request limits and locks, the shared summary cache and the
+# YouTube channel list. Apply migrations with `pnpm db:migrate`.
+# On Vercel, summaries and the channel list fail closed (503/500) without it.
+# Off Vercel without it, those fall back to per-process memory.
+DATABASE_URL=your_neon_connection_string
 
-# Optional: additional cache namespaces to try on reads before treating a key as a miss.
-# Useful in local development to reuse the production-warmed homepage cache without
-# writing local changes into the production namespace.
-CACHE_READ_FALLBACK_PREFIXES=prod:
+# Optional: key namespace for rows in the store (auto-detected: prod:, staging-<branch>:, dev:, local:)
+CACHE_PREFIX=dev:
 
-# Optional: secure full-cache clear endpoints
+# Required to use /api/clear-cache at all: every request must carry this token
 CACHE_CLEAR_TOKEN=your_cache_clear_token
 
 # Optional: Summaries UX
@@ -206,7 +207,7 @@ The app is highly configurable through environment variables:
 
 - `GET /api/news` - Fetch all news articles
 - `GET /api/summarize` - Generate AI summary for articles
-- `GET /api/clear-cache` - Clear application cache
+- `POST /api/clear-cache` - Clear the in-memory cache and shared summary cache (requires `CACHE_CLEAR_TOKEN`)
 - `GET /api/resolve-image` - Resolve and normalize image URLs
 
 ## 📈 Performance

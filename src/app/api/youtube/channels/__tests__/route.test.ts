@@ -144,6 +144,15 @@ describe('/api/youtube/channels', () => {
       consoleSpy.mockRestore()
     })
 
+    it('cuts a long title without splitting a surrogate pair', async () => {
+      const title = `${'a'.repeat(199)}\u{1F680}tail`
+      const response = await PUT(createPutRequest({ channels: [{ id: UC1, title }] }))
+      const data = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(data.channels).toEqual([{ id: UC1, title: 'a'.repeat(199) }])
+    })
+
     it('strips unknown fields from channel entries', async () => {
       const response = await PUT(
         createPutRequest({

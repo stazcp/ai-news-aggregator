@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getCachedDataLowRetry, setCachedData } from '@/lib/cache'
+import { getCachedSummary, setCachedSummary } from '@/lib/cache'
 import { summarizeCategoryDigest, summarizeCluster } from '@/lib/ai/groq'
 import {
   CATEGORY_ID_PATTERN,
@@ -97,10 +97,11 @@ function parseSummarizeRequest(value: unknown): SummarizeRequest | null {
   return null
 }
 
-// Redis JSON-parses on read, so a cached category digest (itself JSON)
-// comes back as an object — re-serialize it.
+// Throws when the summary store is unavailable; callers return 503.
+// A non-string value is re-serialized (the store keeps TEXT, so this only
+// guards against a future store that parses JSON on read).
 async function readCachedSummary(cacheKey: string): Promise<string | null> {
-  const cached = await getCachedDataLowRetry(cacheKey)
+  const cached: unknown = await getCachedSummary(cacheKey)
   const summary =
     cached === null || cached === undefined
       ? null
@@ -173,7 +174,13 @@ export async function POST(request: Request) {
       req.kind === 'cluster'
         ? getSummaryCacheKey('cluster', getClusterMemberCacheId(req.id, req.n))
         : getSummaryCacheKey('category', req.id)
-    const hintHit = await readCachedSummary(hintKey)
+    let hintHit: string | null
+    try {
+      hintHit = await readCachedSummary(hintKey)
+    } catch (error) {
+      console.error('❌ [Summarize] Summary store unavailable:', (error as Error)?.message ?? error)
+      return unavailable()
+    }
     if (hintHit) return NextResponse.json({ summary: hintHit })
 
     const now = Date.now()
@@ -205,7 +212,16 @@ export async function POST(request: Request) {
 
     // 6. Cache lookup on the server-derived key
     if (serverKey !== hintKey) {
-      const serverHit = await readCachedSummary(serverKey)
+      let serverHit: string | null
+      try {
+        serverHit = await readCachedSummary(serverKey)
+      } catch (error) {
+        console.error(
+          '❌ [Summarize] Summary store unavailable:',
+          (error as Error)?.message ?? error
+        )
+        return unavailable()
+      }
       if (serverHit) return NextResponse.json({ summary: serverHit })
     }
 
@@ -247,7 +263,8 @@ export async function POST(request: Request) {
       return jsonError('Summary unavailable', 502)
     }
 
-    await setCachedData(serverKey, summary, getCacheTtl())
+    // setCachedSummary logs and drops a failed write; the summary is still returned
+    await setCachedSummary(serverKey, summary, getCacheTtl()).catch(() => {})
     return NextResponse.json({ summary })
   } catch (error) {
     console.error('❌ [Summarize] Request failed:', (error as Error)?.message ?? error)

@@ -19,7 +19,8 @@ export const LOCK_RETRY_AFTER_MAX_SECONDS = 5
 /** Override ceiling per limit, as a multiple of its default. */
 const LIMIT_OVERRIDE_CEILING_FACTOR = 10
 
-// The durable segment keeps these keys out of clearCacheAll()/clearCacheByPattern().
+// Counters and locks live in their own tables (kv_counters, kv_locks), which
+// no cache clear touches.
 const GUARD_KEY_PREFIX = `${DURABLE_KEY_SEGMENT}summarize:`
 
 const TEN_MINUTES_MS = 10 * 60 * 1000
@@ -69,6 +70,13 @@ const pass: GateResult = { ok: true }
 function secondsUntil(endMs: number, now: number): number {
   return Math.max(1, Math.ceil((endMs - now) / 1000))
 }
+
+/** Counter rows outlive their window by this much, then the sweep removes them. */
+const COUNTER_TTL_GRACE_SECONDS = 5 * 60
+
+/** TTL for a counter whose window ends at `endMs`. */
+const counterTtl = (endMs: number, now: number) =>
+  secondsUntil(endMs, now) + COUNTER_TTL_GRACE_SECONDS
 
 function utcStamp(now: number, withHour: boolean): string {
   const iso = new Date(now).toISOString() // YYYY-MM-DDTHH:...
@@ -138,13 +146,16 @@ export function getClientKey(headers: Headers): string {
 export async function checkClientLimit(clientKey: string, now = Date.now()): Promise<GateResult> {
   const limits = getSummarizeLimits()
   const slot = Math.floor(now / TEN_MINUTES_MS)
-  const shortCount = await strictIncrWithTtl(`${GUARD_KEY_PREFIX}ip:${clientKey}:m:${slot}`, 1200)
+  const shortCount = await strictIncrWithTtl(
+    `${GUARD_KEY_PREFIX}ip:${clientKey}:m:${slot}`,
+    counterTtl((slot + 1) * TEN_MINUTES_MS, now)
+  )
   if (shortCount > limits.ipPer10Min) {
     return { ok: false, retryAfter: secondsUntil((slot + 1) * TEN_MINUTES_MS, now) }
   }
   const dayCount = await strictIncrWithTtl(
     `${GUARD_KEY_PREFIX}ip:${clientKey}:d:${utcStamp(now, false)}`,
-    2 * 86400
+    counterTtl(nextUtcDay(now), now)
   )
   if (dayCount > limits.ipPerDay) {
     return { ok: false, retryAfter: secondsUntil(nextUtcDay(now), now) }
@@ -193,11 +204,11 @@ export async function peekBudget(now = Date.now()): Promise<GateResult> {
 /** Counts one generation against the hour, then the day budget. Never refunded. */
 export async function consumeBudget(now = Date.now()): Promise<GateResult> {
   const limits = getSummarizeLimits()
-  const hour = await strictIncrWithTtl(budgetHourKey(now), 2 * 3600)
+  const hour = await strictIncrWithTtl(budgetHourKey(now), counterTtl(nextHour(now), now))
   if (hour > limits.budgetPerHour) {
     return { ok: false, retryAfter: secondsUntil(nextHour(now), now) }
   }
-  const day = await strictIncrWithTtl(budgetDayKey(now), 2 * 86400)
+  const day = await strictIncrWithTtl(budgetDayKey(now), counterTtl(nextUtcDay(now), now))
   if (day > limits.budgetPerDay) {
     return { ok: false, retryAfter: secondsUntil(nextUtcDay(now), now) }
   }

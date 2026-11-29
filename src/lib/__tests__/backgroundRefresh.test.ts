@@ -1,5 +1,10 @@
-import { refreshCacheInBackground, getRefreshStatus } from '../homepage/backgroundRefresh'
-import { getCachedData, setCachedData } from '../cache'
+import {
+  GENERATION_LOCK_TTL_SECONDS,
+  refreshCacheInBackground,
+  getRefreshStatus,
+  tryAcquireGenerationLock,
+} from '../homepage/backgroundRefresh'
+import { getCachedData, setCachedData, strictSetNx } from '../cache'
 import {
   generateFreshHomepage,
   generateTopStorySummaries,
@@ -14,6 +19,7 @@ jest.mock('../ai/groq') // Mock GROQ to prevent API calls
 
 const mockGetCachedData = getCachedData as jest.MockedFunction<typeof getCachedData>
 const mockSetCachedData = setCachedData as jest.MockedFunction<typeof setCachedData>
+const mockStrictSetNx = strictSetNx as jest.MockedFunction<typeof strictSetNx>
 const mockGenerateFreshHomepage = generateFreshHomepage as jest.MockedFunction<
   typeof generateFreshHomepage
 >
@@ -72,6 +78,7 @@ describe('backgroundRefresh', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {})
 
     // Default mocks
+    mockStrictSetNx.mockResolvedValue(true)
     mockGenerateFreshHomepage.mockResolvedValue(mockHomepageData as any)
     mockGenerateTopStorySummaries.mockResolvedValue()
     mockEnrichClustersWithSummaries.mockResolvedValue(mockHomepageData.storyClusters as any)
@@ -87,6 +94,31 @@ describe('backgroundRefresh', () => {
   })
 
   describe('refreshCacheInBackground', () => {
+    it('takes the cross-instance generation lock with a few minutes TTL', async () => {
+      await refreshCacheInBackground()
+      expect(mockStrictSetNx).toHaveBeenCalledWith(
+        'durable:homepage:generation-lock',
+        '1',
+        GENERATION_LOCK_TTL_SECONDS
+      )
+      expect(GENERATION_LOCK_TTL_SECONDS).toBeLessThanOrEqual(600)
+      expect(mockGenerateFreshHomepage).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not generate when another instance holds the lock', async () => {
+      mockStrictSetNx.mockResolvedValue(false)
+      await refreshCacheInBackground()
+      expect(mockGenerateFreshHomepage).not.toHaveBeenCalled()
+      expect(mockSetCachedData).not.toHaveBeenCalled()
+    })
+
+    it('does not generate when the lock store errors (fail closed)', async () => {
+      mockStrictSetNx.mockRejectedValue(new Error('store down'))
+      await expect(refreshCacheInBackground()).resolves.toBeUndefined()
+      await expect(tryAcquireGenerationLock()).resolves.toBe(false)
+      expect(mockGenerateFreshHomepage).not.toHaveBeenCalled()
+    })
+
     it('should skip refresh if already in progress', async () => {
       mockGetCachedData.mockResolvedValueOnce({ stage: 'In progress', progress: 50 })
 

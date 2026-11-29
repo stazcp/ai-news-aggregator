@@ -1,88 +1,69 @@
+import { createHash, timingSafeEqual } from 'crypto'
 import { clearCache, clearCacheByPattern, clearCacheAll } from '@/lib/cache'
 import { NextRequest, NextResponse } from 'next/server'
 
+const sha256 = (value: string) => createHash('sha256').update(value).digest()
+
+function forbidden(error: string, hint?: string) {
+  return NextResponse.json({ success: false, error, ...(hint ? { hint } : {}) }, { status: 403 })
+}
+
+/** Null when the request carries the configured CACHE_CLEAR_TOKEN, else the 403 response. */
+function checkToken(token: unknown): NextResponse | null {
+  const envToken = process.env.CACHE_CLEAR_TOKEN
+  if (!envToken || envToken.trim() === '') {
+    return forbidden(
+      'CACHE_CLEAR_TOKEN environment variable is not configured. Cache clearing is disabled.',
+      'Set a strong CACHE_CLEAR_TOKEN in your environment variables'
+    )
+  }
+  if (typeof token !== 'string' || token.trim() === '') {
+    return forbidden(
+      'Token is required for cache clearing.',
+      'Pass {"token": "your-secret-token"} with {"all": true}, {"pattern": "..."} or nothing else'
+    )
+  }
+  // Fixed-length digests, so the comparison does not leak the token length
+  if (!timingSafeEqual(sha256(token), sha256(envToken))) {
+    return forbidden('Invalid token provided.')
+  }
+  return null
+}
+
+// Every branch requires CACHE_CLEAR_TOKEN. Counters, locks and settings are
+// never cleared here: they live in tables no cache clear touches.
 export async function POST(request: NextRequest) {
   try {
-    const { pattern, all, token } = await request.json().catch(() => ({}))
+    const body = await request.json().catch(() => ({}))
+    const { pattern, all, token } = (body && typeof body === 'object' ? body : {}) as Record<
+      string,
+      unknown
+    >
 
-    // Protect Redis operations with auth/environment checks
+    const denied = checkToken(token)
+    if (denied) return denied
+
     if (all) {
-      // Check if Redis is even configured (Redis.fromEnv accepts either URL variable)
-      if (!process.env.UPSTASH_REDIS_REST_URL && !process.env.KV_REST_API_URL) {
-        // No Redis configured - just clear memory
-        const result = await clearCacheAll()
-        return NextResponse.json({
-          success: true,
-          message: `Cleared cache: ${result.memory} memory entries (Redis not configured)`,
-          result,
-        })
-      }
-
-      // Redis is configured - require token for ALL environments
-      const envToken = process.env.CACHE_CLEAR_TOKEN
-
-      // Ensure environment token is set and not empty
-      if (!envToken || envToken.trim() === '') {
-        return NextResponse.json(
-          {
-            success: false,
-            error:
-              'CACHE_CLEAR_TOKEN environment variable is not configured. Redis clearing is disabled for security.',
-            hint: 'Set a strong CACHE_CLEAR_TOKEN in your environment variables',
-          },
-          { status: 403 }
-        )
-      }
-
-      // Ensure request token is provided and not empty
-      if (!token || typeof token !== 'string' || token.trim() === '') {
-        return NextResponse.json(
-          {
-            success: false,
-            error: 'Token is required for Redis cache clearing.',
-            hint: 'Pass {"all": true, "token": "your-secret-token"}',
-          },
-          { status: 403 }
-        )
-      }
-
-      // Perform secure token comparison
-      if (token !== envToken) {
-        return NextResponse.json(
-          {
-            success: false,
-            error: 'Invalid token provided.',
-          },
-          { status: 403 }
-        )
-      }
-
-      // Clear all cache including Redis with environment prefix
+      // Memory on this instance plus shared summary_cache rows under this environment's prefix
       const result = await clearCacheAll()
       return NextResponse.json({
         success: true,
-        message: `Cleared cache: ${result.memory} memory entries, ${result.redis} Redis keys`,
+        message: `Cleared cache: ${result.memory} memory entries, ${result.shared} shared summaries`,
         result,
-        tokenInfo: {
-          valid: true,
-          permissions: ['cache:clear'],
-          type: 'environment',
-        },
       })
-    } else if (pattern) {
+    }
+    if (typeof pattern === 'string' && pattern) {
       const clearedCount = clearCacheByPattern(pattern)
       return NextResponse.json({
         success: true,
         message: `Cleared ${clearedCount} cache entries matching pattern: ${pattern}`,
       })
-    } else {
-      // Just clear memory cache (backward compatibility)
-      clearCache()
-      return NextResponse.json({
-        success: true,
-        message: 'Memory cache cleared successfully',
-      })
     }
+    clearCache()
+    return NextResponse.json({
+      success: true,
+      message: 'Memory cache cleared successfully',
+    })
   } catch (error) {
     console.error('Error clearing cache:', error)
     return NextResponse.json(
@@ -104,10 +85,10 @@ export async function GET() {
   return NextResponse.json({
     message: 'Use POST to clear cache.',
     options: {
-      'memory only': '{}',
-      'pattern match': '{"pattern": "clusters"}',
-      'all (memory + redis)': '{"all": true, "token": "your-secret-token"}',
+      'memory only': '{"token": "your-secret-token"}',
+      'pattern match': '{"pattern": "clusters", "token": "your-secret-token"}',
+      'all (memory + shared summaries)': '{"all": true, "token": "your-secret-token"}',
     },
-    note: 'Redis operations always require CACHE_CLEAR_TOKEN to protect shared cache',
+    note: 'Every operation requires CACHE_CLEAR_TOKEN. Counters, locks and settings are never cleared.',
   })
 }

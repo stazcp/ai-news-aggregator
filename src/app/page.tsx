@@ -43,7 +43,7 @@ export default async function Home({
 
   let initialData: HomepageData | null = null
 
-  // DB-backed homepage is the primary read path; the Redis cache remains the fallback
+  // DB-backed homepage is the primary read path; the legacy in-memory snapshot remains the fallback
   try {
     const dbHomepage = await getCachedDbHomepage()
     if (dbHomepage) {

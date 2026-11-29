@@ -1,6 +1,11 @@
-// In-memory stand-in for the cache module: no Redis, no network.
+// In-memory stand-in for the cache module: no database, no network.
 const mockStore = new Map<string, { value: any; expiresAt: number }>()
-const mockState = { failStrict: false }
+const mockState: {
+  failStrict: boolean
+  failSummaryRead: boolean
+  // Fails one strict primitive, only for keys matching the pattern
+  failOn: { fn: string; key: RegExp } | null
+} = { failStrict: false, failSummaryRead: false, failOn: null }
 
 jest.mock('@/lib/cache', () => {
   const live = (key: string) => {
@@ -12,36 +17,43 @@ jest.mock('@/lib/cache', () => {
     }
     return entry
   }
-  const strict = <T extends (...args: any[]) => any>(fn: T) =>
+  const strict = <T extends (...args: any[]) => any>(name: string, fn: T) =>
     jest.fn(async (...args: Parameters<T>) => {
-      if (mockState.failStrict) throw new Error('redis down')
+      if (mockState.failStrict) throw new Error('store down')
+      const failOn = mockState.failOn
+      if (failOn && failOn.fn === name && failOn.key.test(String(args[0]))) {
+        throw new Error('store down')
+      }
       return fn(...args)
     })
   const read = async (key: string) => live(key)?.value ?? null
   return {
     DURABLE_KEY_SEGMENT: 'durable:',
     getCachedData: jest.fn(read),
-    getCachedDataLowRetry: jest.fn(read),
-    setCachedData: jest.fn(async (key: string, value: any, ttl: number) => {
+    getCachedSummary: jest.fn(async (key: string) => {
+      if (mockState.failSummaryRead) throw new Error('relation "summary_cache" does not exist')
+      return read(key)
+    }),
+    setCachedSummary: jest.fn(async (key: string, value: any, ttl: number) => {
       mockStore.set(key, { value, expiresAt: Date.now() + ttl * 1000 })
     }),
-    strictIncrWithTtl: strict((key: string, ttl: number) => {
+    strictIncrWithTtl: strict('strictIncrWithTtl', (key: string, ttl: number) => {
       const entry = live(key)
       const next = (Number(entry?.value) || 0) + 1
       mockStore.set(key, { value: next, expiresAt: entry?.expiresAt ?? Date.now() + ttl * 1000 })
       return next
     }),
-    strictGetNumber: strict((key: string) => Number(live(key)?.value) || 0),
-    strictSetNx: strict((key: string, value: string, ttl: number) => {
+    strictGetNumber: strict('strictGetNumber', (key: string) => Number(live(key)?.value) || 0),
+    strictSetNx: strict('strictSetNx', (key: string, value: string, ttl: number) => {
       if (live(key)) return false
       mockStore.set(key, { value, expiresAt: Date.now() + ttl * 1000 })
       return true
     }),
-    strictPttl: strict((key: string) => {
+    strictPttl: strict('strictPttl', (key: string) => {
       const entry = live(key)
       return entry ? entry.expiresAt - Date.now() : -2
     }),
-    strictDel: strict((key: string) => {
+    strictDel: strict('strictDel', (key: string) => {
       mockStore.delete(key)
     }),
   }
@@ -81,7 +93,7 @@ const mockGetCachedDbHomepage = getCachedDbHomepage as jest.MockedFunction<
   typeof getCachedDbHomepage
 >
 const mockIsProjectPaused = isProjectPaused as jest.MockedFunction<typeof isProjectPaused>
-const mockSetCachedData = cache.setCachedData as jest.Mock
+const mockSetCachedSummary = cache.setCachedSummary as jest.Mock
 const strictMocks = [
   cache.strictIncrWithTtl,
   cache.strictGetNumber,
@@ -158,6 +170,8 @@ describe('/api/summarize', () => {
     jest.clearAllMocks()
     mockStore.clear()
     mockState.failStrict = false
+    mockState.failSummaryRead = false
+    mockState.failOn = null
     jest.spyOn(Date, 'now').mockReturnValue(NOW)
     mockIsProjectPaused.mockReturnValue(false)
     mockGetCachedDbHomepage.mockResolvedValue(snapshot())
@@ -243,7 +257,7 @@ describe('/api/summarize', () => {
     expect(mockSummarizeCluster).not.toHaveBeenCalled()
   })
 
-  it('re-serializes a cached digest that Redis parsed back into an object', async () => {
+  it('re-serializes a cached digest the store returns as an object', async () => {
     const digest = { lede: 'Markets moved on rate expectations.', takeaways: ['One', 'Two'] }
     mockStore.set(getSummaryCacheKey('category', 'category-abc1'), {
       value: digest,
@@ -301,8 +315,8 @@ describe('/api/summarize', () => {
     expect(length).toBe('long')
     expect(opts).toEqual({ fallbackOnLimit: false, skipCache: true })
 
-    expect(mockSetCachedData).toHaveBeenCalledTimes(1)
-    expect(mockSetCachedData.mock.calls[0][0]).toBe(getSummaryCacheKey('cluster', 'st-1:2'))
+    expect(mockSetCachedSummary).toHaveBeenCalledTimes(1)
+    expect(mockSetCachedSummary.mock.calls[0][0]).toBe(getSummaryCacheKey('cluster', 'st-1:2'))
     expect(mockStore.has(getSummaryCacheKey('cluster', 'st-1:5'))).toBe(false)
     expect(mockStore.get(HOUR_KEY)?.value).toBe(1)
     expect(mockStore.get(DAY_KEY)?.value).toBe(1)
@@ -328,8 +342,8 @@ describe('/api/summarize', () => {
     expect(mockSummarizeCategoryDigest).toHaveBeenCalledWith(source.content, {
       fallbackOnLimit: false,
     })
-    expect(mockSetCachedData).toHaveBeenCalledTimes(1)
-    expect(mockSetCachedData.mock.calls[0][0]).toBe(getSummaryCacheKey('category', source.id))
+    expect(mockSetCachedSummary).toHaveBeenCalledTimes(1)
+    expect(mockSetCachedSummary.mock.calls[0][0]).toBe(getSummaryCacheKey('category', source.id))
     expect(mockStore.has(getSummaryCacheKey('category', 'category-stale1'))).toBe(false)
 
     // The next stale request is a server-key hit
@@ -366,7 +380,7 @@ describe('/api/summarize', () => {
     const first = await post(clusterBody())
     // A Groq rate limit is a failed generation: 502, not 500
     expect(first.status).toBe(502)
-    expect(mockSetCachedData).not.toHaveBeenCalled()
+    expect(mockSetCachedSummary).not.toHaveBeenCalled()
 
     const second = await post(clusterBody())
     expect(second.status).toBe(429)
@@ -384,7 +398,7 @@ describe('/api/summarize', () => {
     expect(res.status).toBe(502)
     expect(data.summary).toBeUndefined()
     expect(data.error).toBe('Summary unavailable')
-    expect(mockSetCachedData).not.toHaveBeenCalled()
+    expect(mockSetCachedSummary).not.toHaveBeenCalled()
   })
 
   it('returns 503 without taking the lock when the hourly budget is used up', async () => {
@@ -426,7 +440,7 @@ describe('/api/summarize', () => {
   })
 
   it('fails closed with 503 when the store throws after the per-client gate', async () => {
-    ;(cache.strictSetNx as jest.Mock).mockRejectedValueOnce(new Error('redis down'))
+    ;(cache.strictSetNx as jest.Mock).mockRejectedValueOnce(new Error('store down'))
     const res = await post(clusterBody())
     expect(res.status).toBe(503)
     expect(mockSummarizeCluster).not.toHaveBeenCalled()
@@ -483,11 +497,67 @@ describe('/api/summarize', () => {
     expect(lockOrBudgetKeys()).toEqual([])
   })
 
-  it('reads the summary cache through the low-retry client', async () => {
+  it('reads the summary cache through getCachedSummary', async () => {
     await post(clusterBody())
-    expect(cache.getCachedDataLowRetry).toHaveBeenCalledWith(
-      getSummaryCacheKey('cluster', 'st-1:2')
-    )
+    expect(cache.getCachedSummary).toHaveBeenCalledWith(getSummaryCacheKey('cluster', 'st-1:2'))
+  })
+
+  describe('store failures fail closed', () => {
+    it('a failing summary read on the hint key is 503 before any gate or generation', async () => {
+      mockState.failSummaryRead = true
+      const res = await post(clusterBody())
+      expect(res.status).toBe(503)
+      expect(res.headers.get('Retry-After')).toBe('30')
+      strictMocks.forEach((fn) => expect(fn).not.toHaveBeenCalled())
+      expect(mockGetCachedDbHomepage).not.toHaveBeenCalled()
+      expect(mockSummarizeCluster).not.toHaveBeenCalled()
+    })
+
+    it('a failing summary read on the server key is 503 with lock and budget untouched', async () => {
+      const read = cache.getCachedSummary as jest.Mock
+      const impl = read.getMockImplementation()!
+      read.mockImplementationOnce(impl).mockImplementationOnce(async () => {
+        throw new Error('fetch failed')
+      })
+      // Hint key st-1:7 differs from the server key st-1:2
+      const res = await post(clusterBody('st-1', 7))
+      expect(res.status).toBe(503)
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(mockSummarizeCluster).not.toHaveBeenCalled()
+      expect(lockOrBudgetKeys()).toEqual([])
+    })
+
+    it.each([
+      ['the per-client 10-minute counter', 'strictIncrWithTtl', /:ip:.*:m:/],
+      ['the per-client day counter', 'strictIncrWithTtl', /:ip:.*:d:/],
+      ['the budget peek', 'strictGetNumber', /budget:/],
+      ['the lock', 'strictSetNx', /lock:/],
+      ['the hourly budget count', 'strictIncrWithTtl', /budget:h:/],
+      ['the daily budget count', 'strictIncrWithTtl', /budget:d:/],
+    ])('a store error at %s is 503 and never generates', async (_name, fn, key) => {
+      mockState.failOn = { fn, key }
+      const res = await post(clusterBody())
+      expect(res.status).toBe(503)
+      expect(res.headers.get('Retry-After')).toBe('30')
+      expect(mockSummarizeCluster).not.toHaveBeenCalled()
+      expect(mockSetCachedSummary).not.toHaveBeenCalled()
+    })
+
+    it('a store error reading the lock TTL is 503 and never generates', async () => {
+      const serverKey = getSummaryCacheKey('cluster', 'st-1:2')
+      mockStore.set(lockKey(serverKey), { value: '1', expiresAt: NOW + 30_000 })
+      mockState.failOn = { fn: 'strictPttl', key: /lock:/ }
+      const res = await post(clusterBody())
+      expect(res.status).toBe(503)
+      expect(mockSummarizeCluster).not.toHaveBeenCalled()
+    })
+
+    it('a failing summary write still returns the generated summary', async () => {
+      mockSetCachedSummary.mockRejectedValueOnce(new Error('store down'))
+      const res = await post(clusterBody())
+      expect(res.status).toBe(200)
+      expect((await res.json()).summary).toBe(VALID_SUMMARY)
+    })
   })
 
   it('falls back to the legacy snapshot when the DB has none', async () => {
