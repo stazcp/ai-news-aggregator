@@ -96,6 +96,19 @@ describe('Groq summary calls', () => {
     expect(prompt).toContain('x'.repeat(CLUSTER_PROMPT_CHARS))
   })
 
+  it('skipCache neither reads nor writes the article-id cluster cache', async () => {
+    reply('A summary.')
+    const cache = await import('@/lib/cache')
+    const { summarizeCluster } = await import('../groq')
+    await summarizeCluster([article(1)], 'long', { skipCache: true })
+    expect(cache.getCachedData).not.toHaveBeenCalled()
+    expect(cache.setCachedData).not.toHaveBeenCalled()
+
+    await summarizeCluster([article(1)], 'long')
+    expect(cache.getCachedData).toHaveBeenCalledWith('cluster-summary-v2-a1')
+    expect(cache.setCachedData).toHaveBeenCalledWith('cluster-summary-v2-a1', 'A summary.', 3600)
+  })
+
   it('lets the batch job pass larger prompt caps than the live default', async () => {
     const { buildClusterPromptSources } = await import('../groq')
     const articles = Array.from({ length: 20 }, (_, i) => article(i))

@@ -13,17 +13,29 @@ const NON_CACHEABLE_SUMMARY_VALUES = new Set([
  */
 export function getSummaryCacheKey(purpose: SummaryPurpose, id: string): string {
   const sanitizedId = (id || '').trim() || 'unknown'
-  // Bump cluster cache namespace to avoid collisions with pre-change keys
-  // and to separate short vs. long variants clearly in production caches.
-  const versionTag = purpose === 'cluster' ? 'v2' : 'v1'
+  // Versions bumped when the key contents changed meaning: cluster v3 and
+  // category v2 hold only text generated from server-resolved content.
+  const versionTag = purpose === 'cluster' ? 'v3' : purpose === 'category' ? 'v2' : 'v1'
   return `Summary-${versionTag}-${purpose}-${sanitizedId}`
+}
+
+/** Request contract for POST /api/summarize, shared by the route and the client hook. */
+export const CLUSTER_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/
+export const CATEGORY_ID_PATTERN = /^category-[a-z0-9]{1,13}$/
+export const MAX_CLUSTER_MEMBER_COUNT = 500
+
+/** Cache id for a live cluster summary: cluster id plus member count, so a grown story regenerates. */
+export function getClusterMemberCacheId(clusterId: string, memberCount: number): string {
+  return `${clusterId}:${memberCount}`
 }
 
 /**
  * Create a deterministic ID for cluster summaries so cache hits line up
- * between server warmup and client requests.
+ * between server warmup and client requests. Prefers the stored cluster id.
  */
 export function getClusterSummaryId(cluster: StoryCluster): string {
+  const stableId = typeof cluster.id === 'string' ? cluster.id.trim() : ''
+  if (stableId) return stableId
   const ids = cluster.articleIds && cluster.articleIds.length > 0
     ? [...cluster.articleIds]
     : (cluster.articles || []).map((a) => a.id)

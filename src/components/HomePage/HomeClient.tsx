@@ -7,7 +7,7 @@ import NewsList from '@/components/NewsList'
 import CategorySummary from '@/components/Summary/CategorySummary'
 import RefreshStatusBar from '@/components/RefreshStatusBar'
 import { NewsListSkeleton, HomeHeaderSkeleton, CategorySummarySkeleton } from '@/components/ui'
-import { filterByTopic } from '@/lib/utils'
+import { filterByTopic, topicForCategory } from '@/lib/utils'
 import { useHomepageData, HomepageData } from '@/hooks/useHomepageData'
 import { computeTopics } from './utils'
 import { useRefreshIndicator } from '@/hooks/use-refresh-status'
@@ -52,12 +52,20 @@ export default function HomeClient({ initialData }: HomeClientProps) {
   // Compute which topics actually have content
   const availableTopics = useMemo(() => computeTopics(data), [data])
 
+  // The URL topic mapped to its taxonomy key ('technology', 'AI' and
+  // 'World News' become 'Technology', 'Artificial Intelligence', 'World'), so
+  // the list, the summary payload and the API request all use the same key.
+  const activeTopic = useMemo(() => {
+    const trimmed = topic.trim()
+    return trimmed ? (topicForCategory(trimmed) ?? trimmed) : ''
+  }, [topic])
+
   const filtered = useMemo(() => {
     if (!data?.storyClusters) {
       return { clusters: [] }
     }
-    return filterByTopic(data.storyClusters, [], topic || undefined)
-  }, [data, topic])
+    return filterByTopic(data.storyClusters, [], activeTopic || undefined)
+  }, [data, activeTopic])
 
   // Show error state if no data and there's an error
   if (error && !data) {
@@ -124,14 +132,14 @@ export default function HomeClient({ initialData }: HomeClientProps) {
         <HomeHeader
           rateLimitMessage={data.rateLimitMessage}
           topics={availableTopics}
-          activeTopic={topic}
+          activeTopic={activeTopic}
           onTopicChange={handleTopicChange}
           openSummary={handleOpenSummary}
           closeSummary={handleCloseSummary}
         />
 
         <CategorySummary
-          topic={topic || undefined}
+          topic={activeTopic || undefined}
           clusters={filtered.clusters}
           isSummaryOpen={isSummaryOpen}
           onClose={handleCloseSummary}

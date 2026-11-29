@@ -7,8 +7,8 @@ export async function POST(request: NextRequest) {
 
     // Protect Redis operations with auth/environment checks
     if (all) {
-      // Check if Redis is even configured
-      if (!process.env.UPSTASH_REDIS_REST_URL) {
+      // Check if Redis is even configured (Redis.fromEnv accepts either URL variable)
+      if (!process.env.UPSTASH_REDIS_REST_URL && !process.env.KV_REST_API_URL) {
         // No Redis configured - just clear memory
         const result = await clearCacheAll()
         return NextResponse.json({

@@ -67,6 +67,7 @@ describe('/api/clear-cache', () => {
     it('should clear memory only when Redis not configured', async () => {
       // Don't set UPSTASH_REDIS_REST_URL
       delete process.env.UPSTASH_REDIS_REST_URL
+      delete process.env.KV_REST_API_URL
 
       const request = createRequest({ all: true })
       const response = await POST(request)
@@ -75,6 +76,21 @@ describe('/api/clear-cache', () => {
       expect(response.status).toBe(200)
       expect(data.success).toBe(true)
       expect(data.message).toBe('Cleared cache: 10 memory entries (Redis not configured)')
+    })
+  })
+
+  describe('POST - Redis Cache Operations (only KV_REST_API_URL set)', () => {
+    it('still requires the token', async () => {
+      delete process.env.UPSTASH_REDIS_REST_URL
+      process.env.KV_REST_API_URL = 'https://fake-redis.upstash.io'
+      process.env.CACHE_CLEAR_TOKEN = 'secret-token'
+
+      const response = await POST(createRequest({ all: true }))
+      const data = await response.json()
+
+      expect(response.status).toBe(403)
+      expect(data.error).toBe('Token is required for Redis cache clearing.')
+      delete process.env.KV_REST_API_URL
     })
   })
 

@@ -97,3 +97,39 @@ describe('generateTopStorySummaries', () => {
     )
   })
 })
+
+describe('enrichClustersWithSummaries', () => {
+  beforeEach(() => {
+    jest.resetAllMocks()
+  })
+
+  it('folds a live summary stored under the member-count key into the cluster', async () => {
+    const { enrichClustersWithSummaries } = await import('../homepageGenerator')
+    const { getClusterMemberCacheId } = await import('@/lib/ai/summaryCache')
+    const liveKey = getSummaryCacheKey('cluster', getClusterMemberCacheId('st-1', 2))
+    mockGetCachedData.mockImplementation(async (key: string) =>
+      key === liveKey ? 'Live summary' : null
+    )
+    const [enriched] = await enrichClustersWithSummaries([
+      {
+        id: 'st-1',
+        clusterTitle: 'Story',
+        articleIds: ['a1', 'a2'],
+        articles: [{ id: 'a1' }, { id: 'a2' }] as any,
+      },
+    ])
+    expect(enriched.summary).toBe('Live summary')
+    expect(mockGetCachedData).toHaveBeenCalledWith(liveKey)
+  })
+
+  it('falls back to the prewarm key', async () => {
+    const { enrichClustersWithSummaries } = await import('../homepageGenerator')
+    mockGetCachedData.mockImplementation(async (key: string) =>
+      key === getSummaryCacheKey('cluster', 'st-1') ? 'Prewarmed' : null
+    )
+    const [enriched] = await enrichClustersWithSummaries([
+      { id: 'st-1', clusterTitle: 'Story', articleIds: ['a1'], articles: [{ id: 'a1' }] as any },
+    ])
+    expect(enriched.summary).toBe('Prewarmed')
+  })
+})

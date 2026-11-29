@@ -1,11 +1,144 @@
 import { NextResponse } from 'next/server'
-import { getCachedData, setCachedData } from '@/lib/cache'
-import { summarizeArticle, summarizeCategoryDigest, summarizeCluster } from '@/lib/ai/groq'
-import { getSummaryCacheKey, shouldPersistSummaryToCache } from '@/lib/ai/summaryCache'
+import { getCachedDataLowRetry, setCachedData } from '@/lib/cache'
+import { summarizeCategoryDigest, summarizeCluster } from '@/lib/ai/groq'
+import {
+  CATEGORY_ID_PATTERN,
+  CLUSTER_ID_PATTERN,
+  MAX_CLUSTER_MEMBER_COUNT,
+  getClusterMemberCacheId,
+  getSummaryCacheKey,
+  shouldPersistSummaryToCache,
+} from '@/lib/ai/summaryCache'
+import {
+  acquireGenerationLock,
+  checkClientLimit,
+  consumeBudget,
+  getClientKey,
+  peekBudget,
+  releaseGenerationLock,
+} from '@/lib/ai/summaryGuard'
+import {
+  loadServedSnapshot,
+  resolveCategorySource,
+  resolveClusterSource,
+} from '@/lib/ai/summarySources'
+import { TOPIC_KEYWORDS } from '@/lib/topics'
 import { getCacheTtl } from '@/lib/utils'
 import { isProjectPaused } from '@/lib/config/projectState'
 
+const MAX_BODY_BYTES = 1024
+const UNAVAILABLE_RETRY_AFTER_SECONDS = 30
+
+type SummarizeRequest =
+  | { kind: 'cluster'; id: string; n: number }
+  | { kind: 'category'; topic: string; id: string }
+
+function jsonError(error: string, status: number, retryAfter?: number) {
+  const headers: Record<string, string> = {}
+  if (retryAfter !== undefined) headers['Retry-After'] = String(retryAfter)
+  return NextResponse.json({ error }, { status, headers })
+}
+
+const unavailable = () =>
+  jsonError('Summaries are temporarily unavailable', 503, UNAVAILABLE_RETRY_AFTER_SECONDS)
+
+/** Reads at most MAX_BODY_BYTES; null when the body is larger. */
+async function readBoundedBody(request: Request): Promise<string | null> {
+  const declared = Number(request.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return null
+  if (!request.body) return ''
+  const reader = request.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {})
+      return null
+    }
+    chunks.push(value)
+  }
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key))
+}
+
+function parseSummarizeRequest(value: unknown): SummarizeRequest | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const body = value as Record<string, unknown>
+  if (body.kind === 'cluster') {
+    if (!hasOnlyKeys(body, ['kind', 'id', 'n'])) return null
+    const { id, n } = body
+    if (typeof id !== 'string' || !CLUSTER_ID_PATTERN.test(id)) return null
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > MAX_CLUSTER_MEMBER_COUNT) {
+      return null
+    }
+    return { kind: 'cluster', id, n }
+  }
+  if (body.kind === 'category') {
+    if (!hasOnlyKeys(body, ['kind', 'topic', 'id'])) return null
+    const { topic, id } = body
+    if (typeof topic !== 'string' || (topic !== '' && !Object.hasOwn(TOPIC_KEYWORDS, topic))) {
+      return null
+    }
+    if (typeof id !== 'string' || !CATEGORY_ID_PATTERN.test(id)) return null
+    return { kind: 'category', topic, id }
+  }
+  return null
+}
+
+// Redis JSON-parses on read, so a cached category digest (itself JSON)
+// comes back as an object — re-serialize it.
+async function readCachedSummary(cacheKey: string): Promise<string | null> {
+  const cached = await getCachedDataLowRetry(cacheKey)
+  const summary =
+    cached === null || cached === undefined
+      ? null
+      : typeof cached === 'string'
+        ? cached
+        : JSON.stringify(cached)
+  return shouldPersistSummaryToCache(summary) ? summary : null
+}
+
+async function resolveRequest(req: SummarizeRequest) {
+  const snapshot = await loadServedSnapshot()
+  if (!snapshot) return { status: 'not-found' as const }
+  if (req.kind === 'cluster') {
+    const source = resolveClusterSource(snapshot, req.id)
+    if (!source) return { status: 'not-found' as const }
+    if (source.storedSummary) return { status: 'stored' as const, summary: source.storedSummary }
+    return {
+      status: 'generate' as const,
+      serverKey: getSummaryCacheKey(
+        'cluster',
+        getClusterMemberCacheId(source.clusterId, source.memberCount)
+      ),
+      generate: () =>
+        summarizeCluster(source.articles, 'long', { fallbackOnLimit: false, skipCache: true }),
+    }
+  }
+  const source = resolveCategorySource(snapshot, req.topic)
+  if (!source) return { status: 'not-found' as const }
+  if (source.storedDigest) return { status: 'stored' as const, summary: source.storedDigest }
+  return {
+    status: 'generate' as const,
+    serverKey: getSummaryCacheKey('category', source.id),
+    generate: () => summarizeCategoryDigest(source.content, { fallbackOnLimit: false }),
+  }
+}
+
 export async function POST(request: Request) {
+  // 1. Project paused
   if (isProjectPaused()) {
     return NextResponse.json(
       { error: 'Project paused. AI summarization has been disabled.' },
@@ -14,72 +147,110 @@ export async function POST(request: Request) {
   }
 
   try {
-    const { articleId, content, isCluster, clusterTitle, purpose, length } = await request.json()
+    // 2. Size and shape
+    const contentType = request.headers.get('content-type') || ''
+    if (!/^application\/json\b/i.test(contentType.trim())) {
+      return jsonError('Invalid request', 400)
+    }
+    let text: string | null
+    try {
+      text = await readBoundedBody(request)
+    } catch {
+      return jsonError('Invalid request', 400)
+    }
+    if (text === null) return jsonError('Request too large', 413)
+    let parsedBody: unknown
+    try {
+      parsedBody = JSON.parse(text)
+    } catch {
+      return jsonError('Invalid request', 400)
+    }
+    const req = parseSummarizeRequest(parsedBody)
+    if (!req) return jsonError('Invalid request', 400)
 
-    if (!content) {
-      return NextResponse.json({ error: 'Content is required' }, { status: 400 })
+    // 3. Cache lookup on the client's key (a read-only hint)
+    const hintKey =
+      req.kind === 'cluster'
+        ? getSummaryCacheKey('cluster', getClusterMemberCacheId(req.id, req.n))
+        : getSummaryCacheKey('category', req.id)
+    const hintHit = await readCachedSummary(hintKey)
+    if (hintHit) return NextResponse.json({ summary: hintHit })
+
+    const now = Date.now()
+
+    // 4. Per-client limit
+    try {
+      const clientGate = await checkClientLimit(getClientKey(request.headers), now)
+      if (!clientGate.ok) return jsonError('Too many requests', 429, clientGate.retryAfter)
+    } catch (error) {
+      console.error('❌ [Summarize] Limit store unavailable:', (error as Error)?.message ?? error)
+      return unavailable()
     }
 
-    const summaryPurpose: 'article' | 'cluster' | 'category' = isCluster
-      ? 'cluster'
-      : purpose === 'category'
-        ? 'category'
-        : 'article'
+    // 5. Resolve the content from the served snapshot. Any throw here is a
+    // 503 and happens before the lock and budget are touched.
+    let resolved:
+      | { status: 'not-found' }
+      | { status: 'stored'; summary: string }
+      | { status: 'generate'; serverKey: string; generate: () => Promise<string> }
+    try {
+      resolved = await resolveRequest(req)
+    } catch (error) {
+      console.error('❌ [Summarize] Could not resolve content:', (error as Error)?.message ?? error)
+      return unavailable()
+    }
+    if (resolved.status === 'not-found') return jsonError('Not found', 404)
+    if (resolved.status === 'stored') return NextResponse.json({ summary: resolved.summary })
+    const { serverKey, generate } = resolved
 
-    const cacheKey = getSummaryCacheKey(
-      summaryPurpose,
-      length === 'short' && summaryPurpose === 'cluster' ? `${articleId}:short` : articleId
-    )
-    const summaryType = summaryPurpose
-
-    console.log(`🤖 [AI Summary Request] Type: ${summaryType}, ID: ${articleId}`)
-    if (isCluster) {
-      console.log(`📊 [Cluster Summary] Title: ${clusterTitle}`)
+    // 6. Cache lookup on the server-derived key
+    if (serverKey !== hintKey) {
+      const serverHit = await readCachedSummary(serverKey)
+      if (serverHit) return NextResponse.json({ summary: serverHit })
     }
 
-    // Redis JSON-parses on read, so a cached category digest (itself JSON)
-    // comes back as an object — re-serialize instead of failing the guard.
-    const cached = await getCachedData(cacheKey)
-    let summary =
-      cached === null || cached === undefined || typeof cached === 'string'
-        ? (cached as string | null)
-        : JSON.stringify(cached)
+    try {
+      // 7. Budget peek (read-only)
+      const peek = await peekBudget(now)
+      if (!peek.ok) return jsonError('Summaries are paused for now', 503, peek.retryAfter)
 
-    if (!summary) {
-      console.log(`⚡ [AI Generation] Generating new ${summaryType} summary for: ${articleId}`)
+      // 8. Single-flight lock
+      const lock = await acquireGenerationLock(serverKey)
+      if (!lock.ok) return jsonError('Summary in progress', 429, lock.retryAfter)
 
-      if (summaryPurpose === 'cluster' && clusterTitle) {
-        summary = await summarizeCluster(content, length === 'short' ? 'short' : 'long')
-      } else if (summaryPurpose === 'category') {
-        summary = await summarizeCategoryDigest(content)
-      } else {
-        summary = await summarizeArticle(content)
+      // 9. Budget count
+      const budget = await consumeBudget(now)
+      if (!budget.ok) {
+        await releaseGenerationLock(serverKey)
+        return jsonError('Summaries are paused for now', 503, budget.retryAfter)
       }
-
-      if (shouldPersistSummaryToCache(summary)) {
-        const cacheTime = getCacheTtl()
-        await setCachedData(cacheKey, summary, cacheTime)
-        console.log(`✅ [AI Generated] ${summaryType} summary cached for: ${articleId}`)
-      } else {
-        console.warn(`⚠️ [AI Generated] Skipping cache for non-cacheable ${summaryType} summary`)
-      }
-    } else {
-      console.log(`🔄 [Cache Hit] Using cached ${summaryType} summary for: ${articleId}`)
+    } catch (error) {
+      console.error('❌ [Summarize] Limit store unavailable:', (error as Error)?.message ?? error)
+      return unavailable()
     }
 
-    // The generators return sentinel strings ("An error occurred while
-    // generating the cluster summary.") instead of throwing. Surfacing those
-    // as a 502 lets the client render its error state; returning them as
-    // `summary` printed the internal placeholder to readers as if it were
-    // the story's summary.
+    // 10. Generate; the lock is kept on failure
+    let summary: string
+    try {
+      summary = await generate()
+    } catch (error) {
+      console.error(
+        `❌ [Summarize] ${req.kind} generation failed:`,
+        (error as Error)?.message ?? error
+      )
+      return jsonError('Summary unavailable', 502)
+    }
+
+    // The generators return sentinel strings instead of throwing; those are a
+    // failure, not a summary.
     if (!shouldPersistSummaryToCache(summary)) {
-      return NextResponse.json({ error: 'Summary unavailable' }, { status: 502 })
+      return jsonError('Summary unavailable', 502)
     }
 
+    await setCachedData(serverKey, summary, getCacheTtl())
     return NextResponse.json({ summary })
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-    console.error(`❌ [AI Error] Summarization failed:`, errorMessage)
-    return NextResponse.json({ error: 'Failed to generate summary' }, { status: 500 })
+    console.error('❌ [Summarize] Request failed:', (error as Error)?.message ?? error)
+    return jsonError('Failed to generate summary', 500)
   }
 }
