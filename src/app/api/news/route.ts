@@ -4,6 +4,8 @@ import { getCachedData, setCachedData } from '@/lib/cache'
 import { Article } from '@/types'
 import { isProjectPaused } from '@/lib/config/projectState'
 
+const NEWS_CACHE_KEY = 'news-route-all'
+
 export async function GET(request: Request) {
   if (isProjectPaused()) {
     return NextResponse.json(
@@ -17,12 +19,12 @@ export async function GET(request: Request) {
   const page = parseInt(searchParams.get('page') || '1')
   const limit = parseInt(searchParams.get('limit') || '20')
 
-  const cacheKey = `news=${category || 'all'}-${page}-${limit}`
-
-  let articles: Article[] = await getCachedData(cacheKey)
+  // The cached value is the full feed whatever the query, so one fixed key;
+  // query-shaped keys would only multiply copies and churn the memory cache.
+  let articles: Article[] = await getCachedData(NEWS_CACHE_KEY)
   if (!articles) {
     articles = await fetchAllNews()
-    await setCachedData(cacheKey, articles, 300)
+    await setCachedData(NEWS_CACHE_KEY, articles, 300)
   }
 
   const filtered = category ? articles.filter((article) => article.category === category) : articles

@@ -10,12 +10,21 @@ jest.mock('../../../../lib/homepage/dbHomepage', () => ({
 
 jest.mock('../../../../lib/homepage/backgroundRefresh', () => ({
   refreshCacheInBackground: jest.fn().mockResolvedValue(undefined),
+  tryAcquireGenerationLock: jest.fn().mockResolvedValue(false),
+}))
+
+jest.mock('../../../../lib/homepage/homepageGenerator', () => ({
+  generateFreshHomepage: jest.fn(),
 }))
 
 import { GET } from '../route'
 import { getCachedData } from '../../../../lib/cache'
 import { getCachedDbHomepage } from '../../../../lib/homepage/dbHomepage'
-import { refreshCacheInBackground } from '../../../../lib/homepage/backgroundRefresh'
+import {
+  refreshCacheInBackground,
+  tryAcquireGenerationLock,
+} from '../../../../lib/homepage/backgroundRefresh'
+import { generateFreshHomepage } from '../../../../lib/homepage/homepageGenerator'
 
 const mockGetCachedData = getCachedData as jest.MockedFunction<typeof getCachedData>
 const mockRefreshCacheInBackground = refreshCacheInBackground as jest.MockedFunction<
@@ -30,6 +39,7 @@ describe('/api/homepage', () => {
     process.env = { ...originalEnv }
     delete process.env.HOMEPAGE_REFRESH_MODE
     mockRefreshCacheInBackground.mockResolvedValue()
+    ;(tryAcquireGenerationLock as jest.Mock).mockResolvedValue(false)
     ;(getCachedDbHomepage as jest.Mock).mockResolvedValue(null)
     jest.spyOn(console, 'log').mockImplementation(() => {})
     jest.spyOn(console, 'warn').mockImplementation(() => {})
@@ -98,5 +108,48 @@ describe('/api/homepage', () => {
 
     expect(response.status).toBe(503)
     expect(data.refreshing).toBe(true)
+  })
+
+  describe('request-generate on a cache miss', () => {
+    const fresh = {
+      storyClusters: [],
+      unclusteredArticles: [],
+      rateLimitMessage: null,
+      topics: [],
+      lastUpdated: new Date().toISOString(),
+    }
+
+    beforeEach(() => {
+      process.env.HOMEPAGE_REFRESH_MODE = 'request-generate'
+      mockGetCachedData.mockResolvedValue(null)
+      ;(generateFreshHomepage as jest.Mock).mockResolvedValue(fresh)
+    })
+
+    it('generates only after taking the cross-instance lock', async () => {
+      ;(tryAcquireGenerationLock as jest.Mock).mockResolvedValue(true)
+      const response = await GET()
+      expect(response.status).toBe(200)
+      expect(tryAcquireGenerationLock).toHaveBeenCalledTimes(1)
+      expect(generateFreshHomepage).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not generate when the lock is held elsewhere or the store errors', async () => {
+      // tryAcquireGenerationLock maps a store error to false
+      ;(tryAcquireGenerationLock as jest.Mock).mockResolvedValue(false)
+      const response = await GET()
+      const data = await response.json()
+      expect(response.status).toBe(503)
+      expect(data.refreshing).toBe(true)
+      expect(response.headers.get('Retry-After')).toBe('30')
+      expect(generateFreshHomepage).not.toHaveBeenCalled()
+    })
+
+    it('cron-only never asks for the lock', async () => {
+      process.env.HOMEPAGE_REFRESH_MODE = 'cron-only'
+      const response = await GET()
+      expect(response.status).toBe(503)
+      expect(tryAcquireGenerationLock).not.toHaveBeenCalled()
+      expect(generateFreshHomepage).not.toHaveBeenCalled()
+    })
   })
 })

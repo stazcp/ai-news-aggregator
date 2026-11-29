@@ -29,3 +29,46 @@ export function sliceWholeCodePoints(s: string, start: number, end: number): str
   if (end > start && isHighSurrogate(s.charCodeAt(end - 1))) end--
   return s.slice(start, end)
 }
+
+// NUL belongs here for the same reason as the surrogates: Postgres cannot
+// store it in text ("invalid byte sequence for encoding UTF8: 0x00") and
+// rejects its escape at a jsonb cast ("unsupported Unicode escape sequence"),
+// with the same json/jsonb asymmetry. \u0000 is legal JSON, so JSON.parse of an
+// LLM response yields a real NUL — the same untrusted source as the surrogates.
+const UNSTORABLE =
+  /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+/**
+ * Removes surrogates that are unpaired in the source itself.
+ *
+ * Boundary trimming handles pairs this code splits; a feed can also deliver a
+ * half-character of its own. rss-parser decodes numeric character references
+ * without validating pairing, and `&#55357;&#56898;` is how WordPress-family
+ * feeds emit an emoji — so a feed that emits or truncates one half hands us a
+ * lone surrogate directly.
+ *
+ * There are TWO distinct rejections, and surviving the first does not imply
+ * surviving the second:
+ *
+ *  1. Neon's HTTP body parser rejects a bare text param carrying an unpaired
+ *     surrogate — "unexpected end of hex escape".
+ *  2. Postgres rejects it at a ::jsonb cast — "invalid input syntax for type
+ *     json". JSON.stringify turns the surrogate into the ASCII text \ud83d,
+ *     so the param sails through (1) and dies at (2) instead. Verified against
+ *     this project's database; see PG docs 8.14.1 — json tolerates such
+ *     escapes, jsonb does not, and raw_json is jsonb.
+ *
+ * Either way the whole INSERT batch fails, not the offending row.
+ */
+export function stripUnstorable(s: unknown): string {
+  // Tolerant of null/undefined/non-string. This runs on every article of every
+  // ingest, ahead of the `if (a.url)` guard that used to be the first thing to
+  // touch feed data — so a field the feed omitted must degrade to '' here, not
+  // throw and abort the batch. Being stricter than the code it replaced would
+  // reintroduce the whole-batch failure this function exists to prevent.
+  if (typeof s !== 'string') return s === undefined || s === null ? '' : String(s)
+  // lastIndex is not carried by String.replace with a /g regex, but reset it
+  // anyway: the pattern is module-scoped, and a future .test() would be stateful.
+  UNSTORABLE.lastIndex = 0
+  return s.replace(UNSTORABLE, '')
+}

@@ -1,12 +1,10 @@
 // Persistence for the user's selected YouTube channels.
-// Uses the shared cache adapter (Upstash Redis with in-memory fallback).
-// NOTE: the cache adapter has no "no TTL" mode (setCachedData requires ttlSeconds),
-// so we use a 1-year TTL as the longest practical expiry for this durable config.
-// The 'durable:' segment exempts the key from clearCacheAll()/clearCacheByPattern()
-// purges, so a routine cache clear cannot wipe the selection.
+// Stored through the cache module's durable functions (Postgres app_settings,
+// no expiry; the TTL passed below is ignored). No cache clear touches it.
 import { DURABLE_KEY_SEGMENT, getDurableData, setDurableData } from '../cache'
 import { CHANNEL_ID_PATTERN, isAllowedThumbnailUrl, MAX_CHANNEL_TITLE_LENGTH } from './constants'
 import type { YouTubeChannel } from '@/types'
+import { sliceWholeCodePoints } from '@/lib/utils/codePoints'
 
 export const SELECTED_CHANNELS_CACHE_KEY = `${DURABLE_KEY_SEGMENT}youtube:selected-channels`
 
@@ -21,7 +19,7 @@ function sanitizeChannel(value: unknown): YouTubeChannel | null {
 
   const channel: YouTubeChannel = {
     id: candidate.id,
-    title: candidate.title.slice(0, MAX_CHANNEL_TITLE_LENGTH),
+    title: sliceWholeCodePoints(candidate.title, 0, MAX_CHANNEL_TITLE_LENGTH),
   }
   // Thumbnails are rendered as <img src>; keep only Google avatar-host https URLs
   if (typeof candidate.thumbnail === 'string' && isAllowedThumbnailUrl(candidate.thumbnail)) {
@@ -48,8 +46,8 @@ export async function getSelectedChannels(): Promise<YouTubeChannel[]> {
 /**
  * Persist the user's selected YouTube channels (replaces the stored list).
  * Throws when the backing store rejects the write — a save must not be
- * acknowledged if it only landed in per-instance memory (the stale Redis
- * value would shadow it again after the outage).
+ * acknowledged if it only landed in per-instance memory (the stored value
+ * would shadow it again after the outage).
  */
 export async function setSelectedChannels(channels: YouTubeChannel[]): Promise<void> {
   const sanitized = (Array.isArray(channels) ? channels : [])

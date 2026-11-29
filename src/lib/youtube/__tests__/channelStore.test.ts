@@ -90,6 +90,14 @@ describe('channelStore', () => {
   })
 
   describe('setSelectedChannels', () => {
+    it('cuts a long title without splitting a surrogate pair', async () => {
+      // 199 ASCII chars then an emoji: a plain slice(0, 200) ends on a lone high surrogate
+      const title = `${'a'.repeat(199)}\u{1F680}tail`
+      await setSelectedChannels([{ id: UC1, title }])
+      const [, data] = mockSetDurableData.mock.calls[0]
+      expect(data[0].title).toBe('a'.repeat(199))
+    })
+
     it('persists channels under the durable key with a long TTL', async () => {
       const channels = [{ id: UC1, title: 'Channel One' }]
       await setSelectedChannels(channels)

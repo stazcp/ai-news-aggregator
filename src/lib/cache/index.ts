@@ -1,37 +1,45 @@
-// Shared cache adapter: prefers Upstash Redis (@upstash/redis) if configured,
-// otherwise uses in-memory Map. This preserves the same API across the app.
-import { Redis } from '@upstash/redis'
-import { ENV_DEFAULTS, envBool, envString } from '@/lib/config/env'
+// Cache module: the only door to cached and stored state.
+//
+// - getCachedData / setCachedData: per-instance memory only, bounded.
+// - Strict counter and lock primitives, durable settings and the summary cache:
+//   Postgres (src/lib/cache/pgStore.ts) when DATABASE_URL or POSTGRES_URL is set.
+//
+// Store selection is evaluated per call:
+//   DB URL set             -> Postgres; strict, durable and summary-read errors are thrown
+//   no DB URL, on Vercel   -> strict, durable and summary reads throw; never memory
+//   no DB URL, off Vercel  -> per-instance memory (tests, bare local dev)
+import * as pgStore from './pgStore'
 
-// Allow forcing Redis off via env for local testing
-const DISABLE_REDIS = envBool('CACHE_DISABLE_REDIS', ENV_DEFAULTS.cacheDisableRedis)
+type MemoryEntry = { data: any; expires: number; pinned?: boolean }
 
-let redis: Redis | null = null
-// Same connection, one retry instead of the client's default five with
-// backoff: used by the strict primitives and getCachedDataLowRetry, which sit
-// on a request path and must fail fast.
-let lowRetryRedis: Redis | null = null
-// Redis.fromEnv only warns when the variables are missing and returns a client
-// that fails every call, so the clients are created only when both are set.
-const hasRedisEnv = () =>
-  !!(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL) &&
-  !!(process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN)
+/** Upper bound on entries per memory map; the oldest are dropped first. */
+export const MEMORY_CACHE_MAX_ENTRIES = 2000
 
-try {
-  if (!DISABLE_REDIS && hasRedisEnv()) {
-    redis = Redis.fromEnv()
-    lowRetryRedis = Redis.fromEnv({ retry: { retries: 1 } })
-  }
-} catch (error) {
-  redis = null
-  lowRetryRedis = null
-  console.warn(
-    '⚠️ Redis initialization failed. Falling back to in-memory cache only.',
-    (error as Error)?.message ?? error
-  )
+/**
+ * Homepage snapshot keys (src/lib/homepage/dbHomepage.ts, the legacy
+ * snapshot): never evicted by the entry cap, only by their TTL, so a burst of
+ * other keys cannot push out the copy served when the DB read fails.
+ */
+export const EVICTION_EXEMPT_KEYS: ReadonlySet<string> = new Set([
+  'homepage-db-result',
+  'homepage-db-last-good',
+  'homepage-db-last-good-written',
+  'homepage-result',
+])
+
+// Generic cache (getCachedData / setCachedData)
+const memoryCache = new Map<string, MemoryEntry>()
+// Local stand-ins for the Postgres tables, used only off Vercel without a DB URL
+const localCounters = new Map<string, MemoryEntry>()
+const localLocks = new Map<string, MemoryEntry>()
+const localSummaries = new Map<string, MemoryEntry>()
+const localSettings = new Map<string, any>()
+
+const hasDatabaseUrl = () => !!(process.env.DATABASE_URL || process.env.POSTGRES_URL)
+
+function assertLocalStoreAllowed(): void {
+  if (process.env.VERCEL) throw new Error('Store is not configured (no DATABASE_URL)')
 }
-
-const memoryCache = new Map<string, { data: any; expires: number }>()
 
 // Get cache prefix from environment - auto-detect if not set
 const getCachePrefix = () => {
@@ -74,286 +82,244 @@ const getCachePrefix = () => {
 const prefixKey = (key: string, prefix = getCachePrefix()) => `${prefix}${key}`
 
 /**
- * Keys containing this segment hold durable user config (e.g. the YouTube channel
- * selection) rather than re-derivable cached data. The purge helpers below skip
- * them so a routine cache clear cannot silently wipe configuration.
+ * Segment used in the keys of counters, locks and settings. Those live in
+ * their own tables, so a cache clear cannot reach them regardless of the key.
  */
 export const DURABLE_KEY_SEGMENT = 'durable:'
 
-const getCacheReadPrefixes = (): string[] => {
-  const primary = getCachePrefix()
-  const fallbacks = envString(
-    'CACHE_READ_FALLBACK_PREFIXES',
-    ENV_DEFAULTS.cacheReadFallbackPrefixes
-  )
-    .split(',')
-    .map((value) => value.trim())
-    .filter(Boolean)
+// ---- Memory helpers ----
 
-  return Array.from(new Set([primary, ...fallbacks]))
-}
-
-async function readCachedData(client: Redis | null, key: string): Promise<any> {
-  // Redis first (cross-instance)
-  if (client) {
-    for (const prefix of getCacheReadPrefixes()) {
-      try {
-        const value = await client.get(prefixKey(key, prefix))
-        if (value !== null && value !== undefined) return value
-      } catch {}
-    }
-  }
-  // Memory cache fallback (per instance)
-  for (const prefix of getCacheReadPrefixes()) {
-    const cached = memoryCache.get(prefixKey(key, prefix))
-    if (cached && cached.expires > Date.now()) return cached.data
-  }
-  return null
-}
-
-export async function getCachedData(key: string): Promise<any> {
-  return readCachedData(redis, key)
-}
-
-/** getCachedData with at most one Redis retry; errors still read as a miss. */
-export async function getCachedDataLowRetry(key: string): Promise<any> {
-  return readCachedData(lowRetryRedis, key)
-}
-
-/**
- * Strict read for durable config keys. Unlike getCachedData, a Redis error is
- * thrown instead of masked as a miss, so callers can tell "store unreachable"
- * from "nothing stored" and avoid treating an outage as legitimately empty state.
- */
-export async function getDurableData(key: string): Promise<any> {
-  if (redis) {
-    for (const prefix of getCacheReadPrefixes()) {
-      const value = await redis.get(prefixKey(key, prefix))
-      if (value !== null && value !== undefined) return value
-    }
-  }
-  // Memory fallback (serves the Redis-unconfigured case off Vercel only;
-  // durable writes never land here when Redis is configured — setDurableData
-  // rethrows instead)
-  assertStrictMemoryAllowed()
-  for (const prefix of getCacheReadPrefixes()) {
-    const cached = memoryCache.get(prefixKey(key, prefix))
-    if (cached && cached.expires > Date.now()) return cached.data
-  }
-  return null
-}
-
-/**
- * Strict write counterpart of getDurableData: a Redis write error is thrown
- * instead of silently degrading to per-instance memory, so callers never
- * acknowledge a durable save that Redis did not accept (the stale Redis value
- * would shadow the memory copy again once Redis recovers).
- */
-export async function setDurableData(key: string, data: any, ttlSeconds: number): Promise<void> {
-  const prefixedKey = prefixKey(key)
-  if (redis) {
-    await redis.set(prefixedKey, data, { ex: ttlSeconds })
-    return
-  }
-  // Per-instance memory would acknowledge a write other instances never see
-  assertStrictMemoryAllowed()
-  memoryCache.set(prefixedKey, { data, expires: Date.now() + ttlSeconds * 1000 })
-}
-
-// ---- Strict counter / lock primitives ----
-// Unlike getCachedData/setCachedData these throw on any Redis error and never
-// degrade to memory while Redis is configured. With no Redis client they use
-// per-instance memory only outside Vercel; on Vercel they throw.
-
-// INCR, and set the TTL in the same atomic step whenever the key has none.
-const INCR_WITH_TTL_SCRIPT = `local v = redis.call('INCR', KEYS[1])
-if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
-return v`
-
-function assertStrictMemoryAllowed(): void {
-  if (process.env.VERCEL) throw new Error('Redis is not configured')
-}
-
-function readMemoryEntry(prefixedKey: string): { data: any; expires: number } | null {
-  const entry = memoryCache.get(prefixedKey)
+function readEntry(map: Map<string, MemoryEntry>, key: string): MemoryEntry | null {
+  const entry = map.get(key)
   if (!entry) return null
   if (entry.expires <= Date.now()) {
-    memoryCache.delete(prefixedKey)
+    map.delete(key)
     return null
   }
   return entry
 }
 
-/** Atomic INCR; the key gets `ttlSeconds` when it has no TTL. Returns the new value. */
+/** Drops expired entries, writes, then evicts the oldest unpinned entries beyond the cap. */
+function writeEntry(
+  map: Map<string, MemoryEntry>,
+  key: string,
+  data: any,
+  ttlSeconds: number,
+  pinned = false
+) {
+  const now = Date.now()
+  for (const [k, entry] of map) {
+    if (entry.expires <= now) map.delete(k)
+  }
+  map.delete(key) // re-insert so Map order stays oldest-first
+  map.set(key, { data, expires: now + ttlSeconds * 1000, pinned })
+  if (map.size <= MEMORY_CACHE_MAX_ENTRIES) return
+  for (const [k, entry] of map) {
+    if (map.size <= MEMORY_CACHE_MAX_ENTRIES) break
+    if (!entry.pinned) map.delete(k)
+  }
+}
+
+// ---- Generic cache: memory only ----
+
+export async function getCachedData(key: string): Promise<any> {
+  return readEntry(memoryCache, prefixKey(key))?.data ?? null
+}
+
+export async function setCachedData(key: string, data: any, ttlSeconds: number): Promise<void> {
+  writeEntry(memoryCache, prefixKey(key), data, ttlSeconds, EVICTION_EXEMPT_KEYS.has(key))
+}
+
+// ---- Durable settings ----
+
+/**
+ * Strict read for durable config. A store error is thrown instead of read as
+ * "nothing stored", so an outage cannot look like legitimately empty state.
+ */
+export async function getDurableData(key: string): Promise<any> {
+  const prefixedKey = prefixKey(key)
+  if (hasDatabaseUrl()) return pgStore.readSetting(prefixedKey)
+  assertLocalStoreAllowed()
+  return localSettings.has(prefixedKey) ? localSettings.get(prefixedKey) : null
+}
+
+/**
+ * Strict write counterpart of getDurableData: a store error is thrown, so a
+ * save is never acknowledged from per-instance memory. Settings do not expire;
+ * `_ttlSeconds` is accepted for the existing callers and ignored.
+ */
+export async function setDurableData(key: string, data: any, _ttlSeconds?: number): Promise<void> {
+  const prefixedKey = prefixKey(key)
+  if (hasDatabaseUrl()) return pgStore.writeSetting(prefixedKey, data)
+  assertLocalStoreAllowed()
+  localSettings.set(prefixedKey, data)
+}
+
+// ---- Strict counter / lock primitives ----
+// These throw on any store error and never fall back to memory while a DB URL
+// is set. Without one they use per-instance memory off Vercel only.
+
+/** Atomic increment; a new or expired key gets `ttlSeconds`. Returns the new value. */
 export async function strictIncrWithTtl(key: string, ttlSeconds: number): Promise<number> {
   const prefixedKey = prefixKey(key)
-  if (lowRetryRedis) {
-    const value = await lowRetryRedis.eval<[number], number>(
-      INCR_WITH_TTL_SCRIPT,
-      [prefixedKey],
-      [ttlSeconds]
-    )
-    const n = Number(value)
-    if (!Number.isFinite(n)) throw new Error('Unexpected INCR result')
-    return n
-  }
-  assertStrictMemoryAllowed()
-  const entry = readMemoryEntry(prefixedKey)
+  if (hasDatabaseUrl()) return pgStore.incrementCounter(prefixedKey, ttlSeconds)
+  assertLocalStoreAllowed()
+  const entry = readEntry(localCounters, prefixedKey)
   const next = (Number(entry?.data) || 0) + 1
-  memoryCache.set(prefixedKey, {
+  localCounters.set(prefixedKey, {
     data: next,
     expires: entry ? entry.expires : Date.now() + ttlSeconds * 1000,
   })
   return next
 }
 
-/** Numeric GET; 0 when the key is absent. */
+/** Live counter value; 0 when the key is absent. */
 export async function strictGetNumber(key: string): Promise<number> {
   const prefixedKey = prefixKey(key)
-  if (lowRetryRedis) {
-    const value = await lowRetryRedis.get(prefixedKey)
-    if (value === null || value === undefined) return 0
-    const n = Number(value)
-    if (!Number.isFinite(n)) throw new Error('Unexpected counter value')
-    return n
-  }
-  assertStrictMemoryAllowed()
-  return Number(readMemoryEntry(prefixedKey)?.data) || 0
+  if (hasDatabaseUrl()) return pgStore.readCounter(prefixedKey)
+  assertLocalStoreAllowed()
+  return Number(readEntry(localCounters, prefixedKey)?.data) || 0
 }
 
-/** SET NX EX. True when this call created the key. */
+/** Lock with expiry (SET NX EX). True when this call took it. `value` is not stored. */
 export async function strictSetNx(key: string, value: string, ttlSeconds: number): Promise<boolean> {
   const prefixedKey = prefixKey(key)
-  if (lowRetryRedis) {
-    const result = await lowRetryRedis.set(prefixedKey, value, { nx: true, ex: ttlSeconds })
-    return result === 'OK'
-  }
-  assertStrictMemoryAllowed()
-  if (readMemoryEntry(prefixedKey)) return false
-  memoryCache.set(prefixedKey, { data: value, expires: Date.now() + ttlSeconds * 1000 })
+  if (hasDatabaseUrl()) return pgStore.acquireLock(prefixedKey, ttlSeconds)
+  assertLocalStoreAllowed()
+  if (readEntry(localLocks, prefixedKey)) return false
+  localLocks.set(prefixedKey, { data: value, expires: Date.now() + ttlSeconds * 1000 })
   return true
 }
 
-/** Remaining TTL in milliseconds; negative when the key is absent or has no TTL. */
+/** Remaining lock time in milliseconds; -2 when there is no live lock. */
 export async function strictPttl(key: string): Promise<number> {
   const prefixedKey = prefixKey(key)
-  if (lowRetryRedis) {
-    const ms = Number(await lowRetryRedis.pttl(prefixedKey))
-    if (!Number.isFinite(ms)) throw new Error('Unexpected PTTL result')
-    return ms
-  }
-  assertStrictMemoryAllowed()
-  const entry = readMemoryEntry(prefixedKey)
+  if (hasDatabaseUrl()) return pgStore.lockTtlMs(prefixedKey)
+  assertLocalStoreAllowed()
+  const entry = readEntry(localLocks, prefixedKey)
   return entry ? entry.expires - Date.now() : -2
 }
 
+/** Releases a lock. */
 export async function strictDel(key: string): Promise<void> {
   const prefixedKey = prefixKey(key)
-  if (lowRetryRedis) {
-    await lowRetryRedis.del(prefixedKey)
+  if (hasDatabaseUrl()) return pgStore.releaseLock(prefixedKey)
+  assertLocalStoreAllowed()
+  localLocks.delete(prefixedKey)
+}
+
+// ---- Summary cache ----
+
+/**
+ * Live summary or null. Strict: any store error is thrown, and on Vercel
+ * without a DB URL this throws, so callers can fail closed.
+ */
+export async function getCachedSummary(key: string): Promise<string | null> {
+  const prefixedKey = prefixKey(key)
+  if (hasDatabaseUrl()) return pgStore.readSummary(prefixedKey)
+  assertLocalStoreAllowed()
+  const data = readEntry(localSummaries, prefixedKey)?.data
+  return typeof data === 'string' ? data : null
+}
+
+let summaryWriteFailureLogged = false
+
+function logSummaryWriteFailure(error: unknown): void {
+  // Once per instance: every memo miss seeds several keys
+  if (summaryWriteFailureLogged) return
+  summaryWriteFailureLogged = true
+  console.warn('⚠️ [cache] Summary cache write failed:', (error as Error)?.message ?? error)
+}
+
+async function writeSummary(
+  key: string,
+  summary: string,
+  ttlSeconds: number,
+  onlyIfAbsent: boolean
+): Promise<void> {
+  const prefixedKey = prefixKey(key)
+  if (hasDatabaseUrl()) {
+    try {
+      await (onlyIfAbsent
+        ? pgStore.writeSummaryIfAbsent(prefixedKey, summary, ttlSeconds)
+        : pgStore.writeSummary(prefixedKey, summary, ttlSeconds))
+    } catch (error) {
+      logSummaryWriteFailure(error)
+    }
     return
   }
-  assertStrictMemoryAllowed()
-  memoryCache.delete(prefixedKey)
+  // Reads throw on Vercel without a DB URL, so a memory copy would never be served
+  if (process.env.VERCEL) return
+  if (onlyIfAbsent && readEntry(localSummaries, prefixedKey)) return
+  writeEntry(localSummaries, prefixedKey, summary, ttlSeconds)
 }
 
-export async function setCachedData(key: string, data: any, ttlSeconds: number): Promise<void> {
-  const prefixedKey = prefixKey(key)
-
-  if (redis) {
-    try {
-      await redis.set(prefixedKey, data, { ex: ttlSeconds })
-      return
-    } catch {}
-  }
-  // Memory cache fallback
-  memoryCache.set(prefixedKey, { data, expires: Date.now() + ttlSeconds * 1000 })
+/** Stores a summary. Never throws: a failed write is logged and dropped. */
+export async function setCachedSummary(
+  key: string,
+  summary: string,
+  ttlSeconds: number
+): Promise<void> {
+  return writeSummary(key, summary, ttlSeconds, false)
 }
 
-/**
- * Clears all cached data - useful for debugging rate limit issues
- */
-/**
- * Clear only the in-memory cache (does NOT clear Redis).
- * Prefer clearCacheAll() if you need a cross-instance purge.
- */
-export function clearCache(): void {
-  // Never purge durable config keys (see DURABLE_KEY_SEGMENT)
-  for (const [key] of memoryCache.entries()) {
-    if (!key.includes(DURABLE_KEY_SEGMENT)) memoryCache.delete(key)
-  }
-  console.log('🗑️ In-memory cache cleared')
-  if (redis)
-    console.warn(
-      'ℹ️ Redis cache not cleared here; use clearCacheAll() with a prefix or clear via provider dashboard'
-    )
+/** As setCachedSummary, but never replaces a live entry. Never throws. */
+export async function setCachedSummaryIfAbsent(
+  key: string,
+  summary: string,
+  ttlSeconds: number
+): Promise<void> {
+  return writeSummary(key, summary, ttlSeconds, true)
 }
 
-/**
- * Clears specific cache keys by pattern - useful for targeted cache clearing
- */
-export function clearCacheByPattern(pattern: string): number {
-  let clearedCount = 0
-  for (const [key] of memoryCache.entries()) {
-    if (key.includes(pattern) && !key.includes(DURABLE_KEY_SEGMENT)) {
-      memoryCache.delete(key)
-      clearedCount++
+// ---- Purge ----
+
+function clearMemoryWhere(match: (key: string) => boolean): number {
+  let cleared = 0
+  for (const map of [memoryCache, localSummaries]) {
+    for (const key of [...map.keys()]) {
+      if (match(key)) {
+        map.delete(key)
+        cleared++
+      }
     }
   }
+  return cleared
+}
+
+/**
+ * Clears this instance's generic cache and local summaries. Counters, locks,
+ * settings and Postgres rows are untouched; clearCacheAll() also clears the
+ * shared summary cache.
+ */
+export function clearCache(): void {
+  clearMemoryWhere(() => true)
+  console.log('🗑️ In-memory cache cleared')
+}
+
+/** Clears in-memory entries whose key contains `pattern`. */
+export function clearCacheByPattern(pattern: string): number {
+  const clearedCount = clearMemoryWhere((key) => key.includes(pattern))
   console.log(`🗑️ Cleared ${clearedCount} in-memory cache entries matching pattern: ${pattern}`)
-  if (redis)
-    console.warn(
-      'ℹ️ Redis pattern clear not supported here; consider prefixing keys and deleting by prefix via a script'
-    )
   return clearedCount
 }
 
 /**
- * Best-effort cross-instance purge for Redis using a key prefix.
- * Returns number of Redis keys deleted. Requires Redis to be configured.
- *
- * IMPORTANT: You should namespace all cache keys (e.g., with ENV prefix)
- * so you can safely pass that prefix here without risking unrelated data.
+ * Clears in-memory entries and shared summary_cache rows under `prefix`
+ * (default: this environment's prefix). Never touches counters, locks or
+ * settings. A failed shared delete is logged and reported as 0.
  */
-export async function clearCacheAll(prefix?: string): Promise<{ memory: number; redis: number }> {
-  // Use current environment prefix if none provided
+export async function clearCacheAll(prefix?: string): Promise<{ memory: number; shared: number }> {
   const cachePrefix = prefix || getCachePrefix()
-
-  // Always clear local memory first
-  const memory = clearCacheByPattern(cachePrefix)
-
-  let deleted = 0
-  if (!redis) {
-    console.warn('ℹ️ Redis not configured; only in-memory cache was cleared')
-    return { memory, redis: deleted }
+  const memory = clearMemoryWhere((key) => key.startsWith(cachePrefix))
+  let shared = 0
+  if (hasDatabaseUrl()) {
+    try {
+      shared = await pgStore.deleteSummariesByPrefix(cachePrefix)
+      console.log(`🗑️ Cleared ${shared} shared summary rows with prefix: ${cachePrefix}`)
+    } catch (error) {
+      console.error('❌ Failed to clear shared summary rows:', (error as Error)?.message ?? error)
+    }
   }
-  if (!cachePrefix) {
-    console.warn(
-      '⚠️ Refusing to clear Redis without a prefix. Pass a safe namespace like "dev:" or "prod:"'
-    )
-    return { memory, redis: deleted }
-  }
-  try {
-    // Iterate SCAN with MATCH prefix*
-    let cursor: number | string = 0
-    const match = `${cachePrefix}*`
-    do {
-      const [next, keys] = (await (redis as any).scan(cursor, { match, count: 100 })) as [
-        number | string,
-        string[],
-      ]
-      cursor = next
-      // Never purge durable config keys (see DURABLE_KEY_SEGMENT)
-      const deletable = (keys || []).filter((key) => !key.includes(DURABLE_KEY_SEGMENT))
-      if (deletable.length) {
-        // Upstash DEL supports variadic arguments
-        await (redis as any).del(...deletable)
-        deleted += deletable.length
-      }
-    } while (String(cursor) !== '0')
-    console.log(`🗑️ Cleared ${deleted} Redis keys with prefix: ${cachePrefix}`)
-  } catch (e) {
-    console.error('❌ Failed to clear Redis keys by prefix:', e)
-  }
-  return { memory, redis: deleted }
+  return { memory, shared }
 }

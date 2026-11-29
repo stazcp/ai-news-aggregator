@@ -1,4 +1,4 @@
-import { getCachedData, setCachedData } from '../cache'
+import { DURABLE_KEY_SEGMENT, getCachedData, setCachedData, strictSetNx } from '../cache'
 import { getCacheTtl } from '../utils'
 import {
   generateFreshHomepage,
@@ -14,6 +14,27 @@ interface RefreshProgress {
   timestamp: number
   startTime?: number
   error?: string
+}
+
+const GENERATION_LOCK_KEY = `${DURABLE_KEY_SEGMENT}homepage:generation-lock`
+/** One request-triggered generation per this window across all instances. Not released early. */
+export const GENERATION_LOCK_TTL_SECONDS = 300
+
+/**
+ * Cross-instance guard for request-triggered homepage generation (the
+ * refresh-in-progress marker is per-instance memory). False when another
+ * instance holds the lock or the store errors: callers then do not generate.
+ */
+export async function tryAcquireGenerationLock(): Promise<boolean> {
+  try {
+    return (await strictSetNx(GENERATION_LOCK_KEY, '1', GENERATION_LOCK_TTL_SECONDS)) === true
+  } catch (error) {
+    console.error(
+      '❌ Generation lock unavailable; not generating:',
+      (error as Error)?.message ?? error
+    )
+    return false
+  }
 }
 
 export async function refreshCacheInBackground(): Promise<void> {
@@ -37,6 +58,10 @@ export async function refreshCacheInBackground(): Promise<void> {
   const isAlreadyRefreshing = await getCachedData('refresh-in-progress')
   if (isAlreadyRefreshing) {
     console.log('🔄 Refresh already in progress, skipping')
+    return
+  }
+  if (!(await tryAcquireGenerationLock())) {
+    console.log('🔄 Generation lock held elsewhere or unavailable, skipping refresh')
     return
   }
 

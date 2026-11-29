@@ -1,5 +1,5 @@
 import { getSql } from '../evidence/db'
-import { getCachedData, setCachedData } from '../cache'
+import { getCachedData, setCachedData, setCachedSummaryIfAbsent } from '../cache'
 import { buildCategorySummaryPayload, filterByTopic, getCacheTtl, topicForCategory } from '../utils'
 import { getSummaryCacheKey, shouldPersistSummaryToCache } from '../ai/summaryCache'
 import { TOPIC_KEYWORDS, matchesTopic } from '../topics'
@@ -19,12 +19,12 @@ const DESCRIPTION_MAX_CHARS = 300
 // rows moved megabytes per read. Headroom over DESCRIPTION_MAX_CHARS covers
 // whitespace collapsing.
 const BODY_FETCH_CHARS = 600
-// Small memo so Neon isn't hit on every request (reuses the shared cache adapter)
+// Small per-instance memo so Neon isn't hit on every request
 const DB_MEMO_KEY = 'homepage-db-result'
 const DB_MEMO_EMPTY = 'db-homepage-empty'
 const DB_MEMO_TTL_SECONDS = 300
-// Longer-lived copy served only when a DB read throws (the legacy Redis path
-// has no writer while the refresh cron is paused).
+// Longer-lived copy served only when a DB read throws or times out (the legacy
+// snapshot path has no writer while the refresh cron is paused).
 const DB_LAST_GOOD_KEY = 'homepage-db-last-good'
 const DB_LAST_GOOD_TTL_SECONDS = 86400
 const DB_LAST_GOOD_MARKER = 'homepage-db-last-good-written'
@@ -226,6 +226,8 @@ async function seedCategoryDigestCaches(
     else if (isToday(row) && !isToday(existing)) byLabel.set(label, row)
     else if (row.category === label && isToday(row) === isToday(existing)) byLabel.set(label, row)
   }
+  // First digest per key wins, as in the label loop's order
+  const seeds = new Map<string, string>()
   for (const row of byLabel.values()) {
     const { label, isTrending } = resolveDigestTopic(row.category)
     const clusters = isTrending
@@ -241,17 +243,20 @@ async function seedCategoryDigestCaches(
     const digestText = typeof row.digest === 'string' ? row.digest : JSON.stringify(row.digest)
     if (!shouldPersistSummaryToCache(digestText)) continue
     const key = getSummaryCacheKey('category', payload.id)
-    // Never clobber a summary already at this key: seeding runs on every memo
-    // miss (~5 min), and an on-demand summary there is at least as fresh.
-    if (await getCachedData(key)) continue
-    await setCachedData(key, digestText, ttl)
+    if (!seeds.has(key)) seeds.set(key, digestText)
   }
+  // Never clobber a live summary at a key: seeding runs on every memo miss
+  // (~5 min), and an on-demand summary there is at least as fresh. One
+  // statement per key, in parallel; write failures are logged by the cache module.
+  await Promise.all(
+    [...seeds].map(([key, text]) => setCachedSummaryIfAbsent(key, text, ttl))
+  )
 }
 
 /**
  * Assembles the HomepageData shape the UI expects from Postgres.
  * Returns null when the DB holds no recent stories or articles (callers fall
- * back to the legacy Redis-cache path). Throws on DB errors for the same reason.
+ * back to the legacy snapshot path). Throws on DB errors for the same reason.
  */
 export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
   const sql = getSql()
@@ -412,18 +417,72 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
   return homepageData
 }
 
+// The DB read in progress on this instance; concurrent memo misses share it,
+// including after a request has stopped waiting for it.
+let pendingRead: { promise: Promise<HomepageData | null>; startedAt: number } | null = null
+/** How long one request waits for the DB read before serving the last-good copy. */
+export const DB_BUILD_TIMEOUT_MS = 15_000
+/** A read still pending after this is no longer shared, so a new one can start. */
+export const DB_READ_ABANDON_MS = 120_000
+
+/** Rejects after `ms`; the promise itself keeps running. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`DB homepage read timed out after ${ms} ms`)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
+type PendingRead = { promise: Promise<HomepageData | null>; startedAt: number }
+
 /**
- * Memoized DB read (5 min TTL via the shared cache adapter) so Neon isn't hit
- * on every request. Empty results are memoized too; DB errors are not.
+ * Starts the DB read, or returns the one already pending. A read that finishes
+ * after its requests timed out still fills the memo and the last-good copy,
+ * unless a newer read has replaced it (it was abandoned).
+ */
+function sharedDbRead(): PendingRead {
+  const now = Date.now()
+  if (pendingRead && now - pendingRead.startedAt < DB_READ_ABANDON_MS) return pendingRead
+  const entry: PendingRead = {
+    startedAt: now,
+    promise: getHomepageDataFromDb().then(async (fresh) => {
+      // An abandoned read must not overwrite what a newer read stored
+      if (pendingRead !== entry) return fresh
+      try {
+        await storeFreshHomepage(fresh)
+      } catch (error) {
+        // Cache writes must not be able to discard a good read.
+        console.warn('⚠️ Failed to memoize DB homepage:', error)
+      }
+      return fresh
+    }),
+  }
+  entry.promise
+    .catch(() => {}) // waiters handle the rejection; nobody may be waiting any more
+    .finally(() => {
+      if (pendingRead === entry) pendingRead = null
+    })
+  pendingRead = entry
+  return entry
+}
+
+/**
+ * Memoized DB read (5 min TTL, per-instance memory) so Neon isn't hit on every
+ * request. Empty results are memoized too; DB errors are not. Concurrent
+ * misses on one instance share a single read; a request falls back once the
+ * read has run DB_BUILD_TIMEOUT_MS.
  */
 export async function getCachedDbHomepage(): Promise<HomepageData | null> {
   const memo = await getCachedData(DB_MEMO_KEY)
   if (memo === DB_MEMO_EMPTY) return null
   if (memo) return memo as HomepageData
 
-  let fresh: HomepageData | null
   try {
-    fresh = await getHomepageDataFromDb()
+    const read = sharedDbRead()
+    // Measured from the read's start, so a request joining a slow read falls back at once
+    const remaining = Math.max(0, DB_BUILD_TIMEOUT_MS - (Date.now() - read.startedAt))
+    return await withTimeout(read.promise, remaining)
   } catch (error) {
     // A transient Neon blip must not blank the page. Both fallbacks can be
     // the stale one — the legacy cron snapshot lives 12h, ours refreshes
@@ -437,8 +496,9 @@ export async function getCachedDbHomepage(): Promise<HomepageData | null> {
     console.warn('⚠️ DB homepage read failed; serving last known good snapshot:', error)
     return lastGood
   }
+}
 
-  // Cache writes must not be able to discard a good read.
+async function storeFreshHomepage(fresh: HomepageData | null): Promise<void> {
   await setCachedData(DB_MEMO_KEY, fresh ?? DB_MEMO_EMPTY, DB_MEMO_TTL_SECONDS)
   // Refresh the fallback copy at most hourly — the snapshot is ~450KB, and
   // rewriting it on every 5-minute memo miss is pure write bandwidth.
@@ -446,5 +506,4 @@ export async function getCachedDbHomepage(): Promise<HomepageData | null> {
     await setCachedData(DB_LAST_GOOD_KEY, fresh, DB_LAST_GOOD_TTL_SECONDS)
     await setCachedData(DB_LAST_GOOD_MARKER, '1', DB_LAST_GOOD_REFRESH_SECONDS)
   }
-  return fresh
 }

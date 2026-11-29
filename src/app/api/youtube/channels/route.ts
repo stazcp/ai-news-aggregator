@@ -10,6 +10,7 @@ import {
 import { setCachedData } from '@/lib/cache'
 import { isProjectPaused } from '@/lib/config/projectState'
 import type { YouTubeChannel } from '@/types'
+import { sliceWholeCodePoints } from '@/lib/utils/codePoints'
 
 // Hard cap on how many channels can be ingested
 const MAX_SELECTED_CHANNELS = 200
@@ -22,7 +23,7 @@ function parseChannel(value: unknown): YouTubeChannel | null {
 
   const channel: YouTubeChannel = {
     id: candidate.id,
-    title: candidate.title.slice(0, MAX_CHANNEL_TITLE_LENGTH),
+    title: sliceWholeCodePoints(candidate.title, 0, MAX_CHANNEL_TITLE_LENGTH),
   }
   // Untrusted thumbnails are rendered as <img src>; drop anything off Google's avatar hosts
   if (typeof candidate.thumbnail === 'string' && isAllowedThumbnailUrl(candidate.thumbnail)) {

@@ -1,10 +1,12 @@
 import {
+  DB_BUILD_TIMEOUT_MS,
+  DB_READ_ABANDON_MS,
   getCachedDbHomepage,
   getHomepageDataFromDb,
   mapTrendingTopics,
 } from '../dbHomepage'
 import { getSql } from '@/lib/evidence/db'
-import { getCachedData, setCachedData } from '@/lib/cache'
+import { getCachedData, setCachedData, setCachedSummaryIfAbsent } from '@/lib/cache'
 import { buildCategorySummaryPayload, filterByTopic, topicForCategory } from '@/lib/utils'
 import { getSummaryCacheKey } from '@/lib/ai/summaryCache'
 import { TOPIC_KEYWORDS } from '@/lib/topics'
@@ -24,6 +26,7 @@ const mockLinkRelatedClusters = linkRelatedClusters as jest.MockedFunction<
 >
 const mockGetCachedData = getCachedData as jest.MockedFunction<typeof getCachedData>
 const mockSetCachedData = setCachedData as jest.MockedFunction<typeof setCachedData>
+const mockSeed = setCachedSummaryIfAbsent as jest.MockedFunction<typeof setCachedSummaryIfAbsent>
 
 const DIGEST_PAYLOAD_OPTIONS = {
   maxClusters: 4,
@@ -60,6 +63,7 @@ beforeEach(() => {
   mockGetSql.mockReturnValue(mockSql as any)
   mockGetCachedData.mockResolvedValue(null)
   mockSetCachedData.mockResolvedValue()
+  mockSeed.mockResolvedValue()
   jest.spyOn(console, 'log').mockImplementation(() => {})
   jest.spyOn(console, 'warn').mockImplementation(() => {})
 
@@ -373,7 +377,7 @@ describe('category digest seeding', () => {
       DIGEST_PAYLOAD_OPTIONS
     )
     expect(payload).not.toBeNull()
-    expect(mockSetCachedData).toHaveBeenCalledWith(
+    expect(mockSeed).toHaveBeenCalledWith(
       getSummaryCacheKey('category', payload!.id),
       JSON.stringify(digest),
       3600
@@ -410,7 +414,7 @@ describe('category digest seeding', () => {
       [],
       DIGEST_PAYLOAD_OPTIONS
     )
-    expect(mockSetCachedData).toHaveBeenCalledWith(
+    expect(mockSeed).toHaveBeenCalledWith(
       getSummaryCacheKey('category', payload!.id),
       JSON.stringify(digest),
       3600
@@ -426,9 +430,34 @@ describe('category digest seeding', () => {
 
     await getHomepageDataFromDb()
 
-    const stored = mockSetCachedData.mock.calls.map((call) => call[1])
+    const stored = mockSeed.mock.calls.map((call) => call[1])
     expect(stored).toContain(JSON.stringify(digest))
     expect(stored).not.toContain(JSON.stringify(stale))
+  })
+
+  it('seeds only through the if-absent write, never the generic cache', async () => {
+    digestRows = [
+      { category: 'trending', digest_date: TODAY_UTC, digest },
+      { category: 'Technology', digest_date: TODAY_UTC, digest: { lede: 'Tech.', takeaways: [] } },
+    ]
+
+    await getHomepageDataFromDb()
+
+    expect(mockSeed).toHaveBeenCalledTimes(2)
+    const seededKeys = mockSeed.mock.calls.map((call) => call[0])
+    expect(new Set(seededKeys).size).toBe(2)
+    expect(mockGetCachedData).not.toHaveBeenCalled()
+    expect(mockSetCachedData).not.toHaveBeenCalled()
+  })
+
+  it('a seed failure does not fail the homepage read', async () => {
+    digestRows = [{ category: 'trending', digest_date: TODAY_UTC, digest }]
+    mockSeed.mockRejectedValue(new Error('store down'))
+
+    const result = await getHomepageDataFromDb()
+
+    expect(result).not.toBeNull()
+    expect(result!.dailyDigest).toBe(JSON.stringify(digest))
   })
 
   it('seeds topic digests against the topic-filtered clusters the client will request', async () => {
@@ -439,7 +468,7 @@ describe('category digest seeding', () => {
     const clusters = filterByTopic(result!.storyClusters, [], 'Technology').clusters
     expect(clusters.map((c) => c.id)).toEqual(['st-2'])
     const payload = buildCategorySummaryPayload('Technology', clusters, [], DIGEST_PAYLOAD_OPTIONS)
-    expect(mockSetCachedData).toHaveBeenCalledWith(
+    expect(mockSeed).toHaveBeenCalledWith(
       getSummaryCacheKey('category', payload!.id),
       JSON.stringify(digest),
       3600
@@ -587,6 +616,181 @@ describe('getCachedDbHomepage', () => {
     mockSql.mockRejectedValue(new Error('neon unreachable'))
 
     await expect(getCachedDbHomepage()).rejects.toThrow('neon unreachable')
+  })
+
+  it('concurrent memo misses share one DB build', async () => {
+    const lastSeenQueries = () =>
+      mockSql.mock.calls.filter(([strings]) =>
+        (Array.isArray(strings) ? strings.join(' ') : String(strings)).includes('max(last_seen_at)')
+      ).length
+
+    const [a, b, c] = await Promise.all([
+      getCachedDbHomepage(),
+      getCachedDbHomepage(),
+      getCachedDbHomepage(),
+    ])
+
+    expect(a).not.toBeNull()
+    expect(b).toBe(a)
+    expect(c).toBe(a)
+    expect(lastSeenQueries()).toBe(1)
+
+    // The next miss after the build settles starts a new one
+    await getCachedDbHomepage()
+    expect(lastSeenQueries()).toBe(2)
+  })
+
+  it('a failed shared build rejects every waiter and is not reused', async () => {
+    mockSql.mockRejectedValueOnce(new Error('neon unreachable'))
+    const results = await Promise.allSettled([getCachedDbHomepage(), getCachedDbHomepage()])
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
+
+    await expect(getCachedDbHomepage()).resolves.not.toBeNull()
+  })
+
+  describe('slow DB reads', () => {
+    const lastSeenQueries = () =>
+      mockSql.mock.calls.filter(([strings]) =>
+        (Array.isArray(strings) ? strings.join(' ') : String(strings)).includes('max(last_seen_at)')
+      ).length
+
+    /** Holds the next DB query until release() is called. */
+    function holdNextQuery() {
+      let release: () => void = () => {}
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const impl = mockSql.getMockImplementation()!
+      mockSql.mockImplementationOnce(((...args: any[]) =>
+        gate.then(() => (impl as any)(...args))) as any)
+      return () => release()
+    }
+
+    const snapshot = { storyClusters: [], unclusteredArticles: [], topics: [], lastUpdated: 'x' }
+    let memo: Map<string, unknown>
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+      memo = new Map<string, unknown>([['homepage-db-last-good', snapshot]])
+      mockGetCachedData.mockImplementation(async (key: string) => memo.get(key) ?? null)
+      mockSetCachedData.mockImplementation(async (key: string, value: unknown) => {
+        memo.set(key, value)
+      })
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it('times out into the last-good copy, and the late success still fills the memo', async () => {
+      const release = holdNextQuery()
+
+      const first = getCachedDbHomepage()
+      await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
+      await expect(first).resolves.toBe(snapshot)
+      expect(memo.has('homepage-db-result')).toBe(false)
+
+      release()
+      await jest.advanceTimersByTimeAsync(0)
+      const filled = memo.get('homepage-db-result') as { storyClusters: unknown[] }
+      expect(filled).toBeTruthy()
+      expect(filled.storyClusters.length).toBeGreaterThan(0)
+      expect(memo.get('homepage-db-last-good')).toBe(filled)
+
+      // The next request is a memo hit: no new queries
+      mockSql.mockClear()
+      await expect(getCachedDbHomepage()).resolves.toBe(filled)
+      expect(mockSql).not.toHaveBeenCalled()
+    })
+
+    it('a request during the late read joins it and falls back at once', async () => {
+      const release = holdNextQuery()
+
+      const first = getCachedDbHomepage()
+      await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
+      await expect(first).resolves.toBe(snapshot)
+
+      // The read has already run its full timeout: no further 15 s wait
+      let settled = false
+      const second = getCachedDbHomepage().finally(() => {
+        settled = true
+      })
+      await jest.advanceTimersByTimeAsync(0)
+      expect(settled).toBe(true)
+      await expect(second).resolves.toBe(snapshot)
+      expect(lastSeenQueries()).toBe(1)
+
+      release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(memo.has('homepage-db-result')).toBe(true)
+      expect(lastSeenQueries()).toBe(1)
+    })
+
+    it('a request joining a slow read waits only the remainder of its timeout', async () => {
+      const release = holdNextQuery()
+      const first = getCachedDbHomepage()
+      await jest.advanceTimersByTimeAsync(10_000)
+
+      let settled = false
+      const second = getCachedDbHomepage().finally(() => {
+        settled = true
+      })
+      await jest.advanceTimersByTimeAsync(4_999)
+      expect(settled).toBe(false)
+      await jest.advanceTimersByTimeAsync(1)
+      expect(settled).toBe(true)
+      await expect(first).resolves.toBe(snapshot)
+      await expect(second).resolves.toBe(snapshot)
+      expect(lastSeenQueries()).toBe(1)
+      release()
+      await jest.advanceTimersByTimeAsync(0)
+    })
+
+    it('an abandoned read resolving late does not overwrite what a newer read stored', async () => {
+      const releaseOld = holdNextQuery()
+      const first = getCachedDbHomepage()
+      await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
+      await first
+      await jest.advanceTimersByTimeAsync(DB_READ_ABANDON_MS)
+
+      // A newer read runs and stores real data
+      const newer = await getCachedDbHomepage()
+      expect(newer).not.toBeNull()
+      expect(memo.get('homepage-db-result')).toBe(newer)
+
+      // The abandoned read now finds an empty DB and resolves
+      clusterRows = []
+      memberRows = []
+      releaseOld()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(memo.get('homepage-db-result')).toBe(newer)
+      expect(memo.get('homepage-db-last-good')).toBe(newer)
+    })
+
+    it('with no fallback, a slow read rejects the waiting request instead of hanging', async () => {
+      memo.clear()
+      const release = holdNextQuery()
+      const pending = getCachedDbHomepage()
+      const assertion = expect(pending).rejects.toThrow('timed out')
+      await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
+      await assertion
+      release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(memo.has('homepage-db-result')).toBe(true)
+    })
+
+    it('stops sharing a read that is still pending after the abandon window', async () => {
+      const release = holdNextQuery()
+      const first = getCachedDbHomepage()
+      await jest.advanceTimersByTimeAsync(DB_BUILD_TIMEOUT_MS)
+      await first
+      await jest.advanceTimersByTimeAsync(DB_READ_ABANDON_MS)
+
+      await expect(getCachedDbHomepage()).resolves.not.toBeNull()
+      expect(lastSeenQueries()).toBe(2)
+      release()
+      await jest.advanceTimersByTimeAsync(0)
+    })
   })
 
   it('refreshes the fallback snapshot at most hourly', async () => {
