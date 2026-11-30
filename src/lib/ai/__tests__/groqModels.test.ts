@@ -42,8 +42,8 @@ describe('Groq model ids', () => {
 
   it('sends the live quality model, not a decommissioned one', async () => {
     reply('A summary.')
-    const { summarizeArticle } = await import('../groq')
-    await summarizeArticle('some article text')
+    const { summarizeCategoryDigest } = await import('../groq')
+    await summarizeCategoryDigest('- note')
 
     expect(mockCreate).toHaveBeenCalledTimes(1)
     const params = mockCreate.mock.calls[0][0]
@@ -63,8 +63,8 @@ describe('Groq model ids', () => {
 
   it('never sends a model Groq decommissioned on 2026-08-16', async () => {
     reply('A summary.')
-    const { summarizeArticle } = await import('../groq')
-    await summarizeArticle('some article text')
+    const { summarizeCategoryDigest } = await import('../groq')
+    await summarizeCategoryDigest('- note')
 
     const dead = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']
     for (const call of mockCreate.mock.calls) {
@@ -75,8 +75,8 @@ describe('Groq model ids', () => {
   it('honours the env override, trimming a stray pasted space', async () => {
     process.env.GROQ_MODEL_QUALITY = '  openai/gpt-oss-safety-20b  '
     reply('A summary.')
-    const { summarizeArticle } = await import('../groq')
-    await summarizeArticle('some article text')
+    const { summarizeCategoryDigest } = await import('../groq')
+    await summarizeCategoryDigest('- note')
 
     // Untrimmed, this id would 404 on every call — the exact failure this PR fixes.
     expect(mockCreate.mock.calls[0][0].model).toBe('openai/gpt-oss-safety-20b')
@@ -90,8 +90,8 @@ describe('Groq model ids', () => {
       choices: [{ message: { content: 'A truncated sum' }, finish_reason: 'length' }],
     })
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
-    const { summarizeArticle } = await import('../groq')
-    await summarizeArticle('some article text')
+    const { summarizeCategoryDigest } = await import('../groq')
+    await summarizeCategoryDigest('- note')
 
     const warned = warn.mock.calls.map((c) => String(c[0])).join('\n')
     expect(warned).toContain('finish_reason=length')

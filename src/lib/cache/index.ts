@@ -16,15 +16,13 @@ type MemoryEntry = { data: any; expires: number; pinned?: boolean }
 export const MEMORY_CACHE_MAX_ENTRIES = 2000
 
 /**
- * Homepage snapshot keys (src/lib/homepage/dbHomepage.ts, the legacy
- * snapshot): never evicted by the entry cap, only by their TTL, so a burst of
+ * Homepage snapshot keys (src/lib/homepage/dbHomepage.ts): never evicted by the entry cap, only by their TTL, so a burst of
  * other keys cannot push out the copy served when the DB read fails.
  */
 export const EVICTION_EXEMPT_KEYS: ReadonlySet<string> = new Set([
   'homepage-db-result',
   'homepage-db-last-good',
   'homepage-db-last-good-written',
-  'homepage-result',
 ])
 
 // Generic cache (getCachedData / setCachedData)

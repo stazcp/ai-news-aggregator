@@ -60,7 +60,6 @@ jest.mock('@/lib/cache', () => {
 })
 
 jest.mock('@/lib/ai/groq', () => ({
-  summarizeArticle: jest.fn(),
   summarizeCategoryDigest: jest.fn(),
   summarizeCluster: jest.fn(),
 }))
@@ -82,7 +81,7 @@ import { getCachedDbHomepage } from '@/lib/homepage/dbHomepage'
 import { isProjectPaused } from '@/lib/config/projectState'
 import { getSummaryCacheKey } from '@/lib/ai/summaryCache'
 import { resolveCategorySource } from '@/lib/ai/summarySources'
-import type { HomepageData } from '@/lib/homepage/homepageGenerator'
+import type { HomepageData } from '@/lib/homepage/types'
 import type { Article, StoryCluster } from '@/types'
 
 const mockSummarizeCluster = summarizeCluster as jest.MockedFunction<typeof summarizeCluster>

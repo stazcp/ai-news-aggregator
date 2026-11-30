@@ -1,7 +1,6 @@
 export const ENV_DEFAULTS = {
   // Cache
   cacheTtlSeconds: 43200,
-  allowLocalBackgroundRefresh: false,
 
   // Groq
   groqMaxConcurrency: 2,

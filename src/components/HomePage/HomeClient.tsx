@@ -5,12 +5,10 @@ import HomeLayout from './HomeLayout'
 import HomeHeader from './HomeHeader'
 import NewsList from '@/components/NewsList'
 import CategorySummary from '@/components/Summary/CategorySummary'
-import RefreshStatusBar from '@/components/RefreshStatusBar'
 import { NewsListSkeleton, HomeHeaderSkeleton, CategorySummarySkeleton } from '@/components/ui'
 import { filterByTopic, topicForCategory } from '@/lib/utils'
 import { useHomepageData, HomepageData } from '@/hooks/useHomepageData'
 import { computeTopics } from './utils'
-import { useRefreshIndicator } from '@/hooks/use-refresh-status'
 
 interface HomeClientProps {
   initialData?: HomepageData
@@ -48,9 +46,6 @@ export default function HomeClient({ initialData }: HomeClientProps) {
 
   // Use React Query data if available, fallback to initial data
   const data = homepageData || initialData
-  const refreshIndicator = useRefreshIndicator({
-    enabled: !data,
-  })
 
   // Compute which topics actually have content
   const availableTopics = useMemo(() => computeTopics(data), [data])
@@ -129,9 +124,6 @@ export default function HomeClient({ initialData }: HomeClientProps) {
 
   return (
     <HomeLayout>
-      {/* Refresh status bar - shows when background updates are happening */}
-      <RefreshStatusBar showOnlyWhenWaiting hasData={!!data} refreshState={refreshIndicator} />
-
       <div className="relative">
         {/* Subtle loading indicator when fetching fresh data - non-blocking */}
         {isFetching && data && (

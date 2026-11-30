@@ -11,8 +11,29 @@ interface NewsListProps {
   storyClusters: StoryCluster[]
 }
 
+/**
+ * A card's React key and expansion identity. StoryCluster.id is optional in the
+ * type (DB stories always carry one), so an id-less cluster falls back to its
+ * title plus member ids — stable for that story, never shared with another.
+ */
+function storyKey(cluster: StoryCluster): string {
+  return cluster.id ?? `${cluster.clusterTitle}::${(cluster.articleIds || []).join(',')}`
+}
+
+/**
+ * The first card renders expanded by itself (isFirst), outside the parent's
+ * expanded set, so it gets its own key: a story moving into or out of the
+ * first slot remounts and its expansion is re-derived instead of carried over.
+ */
+function cardKey(cluster: StoryCluster, isFirst: boolean): string {
+  return isFirst ? `${storyKey(cluster)}::first` : storyKey(cluster)
+}
+
 export default function NewsList({ storyClusters }: NewsListProps) {
-  const [expandedClusters, setExpandedClusters] = useState<Set<number>>(new Set([0]))
+  // Reader-expanded stories by storyKey, never by position: keyed by index, a
+  // topic switch left the slot expanded over a different story, which then
+  // fetched a summary nobody asked for.
+  const [expandedClusters, setExpandedClusters] = useState<Set<string>>(new Set())
   const [showMoreStories, setShowMoreStories] = useState(false)
   const [modalClusterId, setModalClusterId] = useState<string | null>(null)
 
@@ -33,35 +54,34 @@ export default function NewsList({ storyClusters }: NewsListProps) {
     setModalClusterId(id)
   }, [])
 
-  const handleClusterExpansion = useCallback((index: number, isExpanded: boolean) => {
+  const handleClusterExpansion = useCallback((key: string, isExpanded: boolean) => {
     setExpandedClusters((prev) => {
       const newSet = new Set(prev)
       if (isExpanded) {
-        newSet.add(index)
+        newSet.add(key)
       } else {
-        newSet.delete(index)
+        newSet.delete(key)
       }
       return newSet
     })
   }, [])
 
-  // Clear "More Stories" expansion state when section is hidden
+  // Split clusters into top stories and more stories
+  const topStories = storyClusters.slice(0, TOP_STORIES_COUNT)
+  const moreStories = storyClusters.slice(TOP_STORIES_COUNT)
+
+  // Clear "More Stories" expansion state when section is hidden: its cards
+  // unmount and remount collapsed.
   const handleToggleMoreStories = () => {
     if (showMoreStories) {
       setExpandedClusters((expanded) => {
         const newSet = new Set(expanded)
-        for (const idx of expanded) {
-          if (idx >= TOP_STORIES_COUNT) newSet.delete(idx)
-        }
+        for (const cluster of moreStories) newSet.delete(storyKey(cluster))
         return newSet
       })
     }
     setShowMoreStories(!showMoreStories)
   }
-
-  // Split clusters into top stories and more stories
-  const topStories = storyClusters.slice(0, TOP_STORIES_COUNT)
-  const moreStories = storyClusters.slice(TOP_STORIES_COUNT)
 
   if (storyClusters.length === 0) {
     return (
@@ -92,19 +112,24 @@ export default function NewsList({ storyClusters }: NewsListProps) {
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {topStories.map((cluster, index) => {
-            const isExpanded = expandedClusters.has(index)
+            const key = storyKey(cluster)
+            const isExpanded = expandedClusters.has(key)
             const shouldSpanFullWidth = index === 0 || isExpanded
             const relatedClusters = (cluster.relatedClusterIds || [])
               .map((id) => clusterMap.get(id))
               .filter(Boolean) as StoryCluster[]
 
             return (
-              <div key={index} className={shouldSpanFullWidth ? 'md:col-span-2' : ''}>
+              <div
+                key={cardKey(cluster, index === 0)}
+                className={shouldSpanFullWidth ? 'md:col-span-2' : ''}
+              >
                 <StoryClusterCard
                   cluster={cluster}
                   relatedClusters={relatedClusters}
                   isFirst={index === 0}
-                  onExpansionChange={(expanded) => handleClusterExpansion(index, expanded)}
+                  initialExpanded={isExpanded}
+                  onExpansionChange={(expanded) => handleClusterExpansion(key, expanded)}
                   onRelatedClick={handleRelatedClick}
                 />
               </div>
@@ -139,20 +164,21 @@ export default function NewsList({ storyClusters }: NewsListProps) {
 
           {showMoreStories && (
             <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-6">
-              {moreStories.map((cluster, index) => {
-                const actualIndex = index + TOP_STORIES_COUNT
-                const isExpanded = expandedClusters.has(actualIndex)
+              {moreStories.map((cluster) => {
+                const key = storyKey(cluster)
+                const isExpanded = expandedClusters.has(key)
                 const relatedClusters = (cluster.relatedClusterIds || [])
                   .map((id) => clusterMap.get(id))
                   .filter(Boolean) as StoryCluster[]
 
                 return (
-                  <div key={actualIndex} className={isExpanded ? 'md:col-span-2' : ''}>
+                  <div key={cardKey(cluster, false)} className={isExpanded ? 'md:col-span-2' : ''}>
                     <StoryClusterCard
                       cluster={cluster}
                       relatedClusters={relatedClusters}
                       isFirst={false}
-                      onExpansionChange={(expanded) => handleClusterExpansion(actualIndex, expanded)}
+                      initialExpanded={isExpanded}
+                      onExpansionChange={(expanded) => handleClusterExpansion(key, expanded)}
                       onRelatedClick={handleRelatedClick}
                     />
                   </div>

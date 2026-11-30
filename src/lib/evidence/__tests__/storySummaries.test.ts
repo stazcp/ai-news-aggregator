@@ -1,12 +1,20 @@
 import {
   generateSummaries,
+  maxSummariesPerRun,
+  needsSummary,
   selectDigestCategories,
   selectStoriesForSummary,
   serializeDigest,
   SummaryCandidate,
+  decideSummaryExit,
+  minHomepageCoverage,
+  readCoverageWithRetry,
+  MAX_CONSECUTIVE_FAILURES,
   TRENDING_DIGEST_CATEGORY,
 } from '../storySummaries'
 import { summarizeCategoryDigest, summarizeClusterWithShort } from '@/lib/ai/groq'
+import { fetchHomepageStoryIds } from '@/lib/homepage/storySelection'
+import { GroqTransportError } from '@/lib/ai/groqErrors'
 import { getSql } from '../db'
 
 // Keep the test hermetic: never construct the real Groq client (which needs
@@ -16,6 +24,12 @@ jest.mock('@/lib/ai/groq', () => ({
   summarizeCategoryDigest: jest.fn(),
 }))
 jest.mock('../db', () => ({ getSql: jest.fn() }))
+jest.mock('@/lib/homepage/storySelection', () => ({
+  STORY_LIMIT: 60,
+  fetchHomepageStoryIds: jest.fn(),
+  fetchHomepageCoverage: jest.fn(),
+}))
+const mockHomepageIds = fetchHomepageStoryIds as jest.MockedFunction<typeof fetchHomepageStoryIds>
 
 const mockSummarizePair = summarizeClusterWithShort as jest.MockedFunction<
   typeof summarizeClusterWithShort
@@ -37,11 +51,11 @@ function candidate(overrides: Partial<SummaryCandidate> & { id: string }): Summa
 }
 
 describe('selectStoriesForSummary', () => {
-  it('selects stories with no summary yet, best score first', () => {
+  it('selects stories with no summary yet, keeping homepage rank order', () => {
     const picked = selectStoriesForSummary([
-      candidate({ id: 'st-1', score: 1 }),
       candidate({ id: 'st-2', score: 5 }),
       candidate({ id: 'st-3', score: 3 }),
+      candidate({ id: 'st-1', score: 1 }),
     ])
     expect(picked).toEqual(['st-2', 'st-3', 'st-1'])
   })
@@ -61,19 +75,280 @@ describe('selectStoriesForSummary', () => {
     expect(picked).toEqual(['st-1'])
   })
 
-  it('caps the selection at the per-run limit', () => {
-    const many = Array.from({ length: 30 }, (_, i) =>
-      candidate({ id: `st-${i + 1}`, score: 30 - i })
-    )
-    expect(selectStoriesForSummary(many)).toHaveLength(20)
+  it('puts uncovered stories first, then stale ones, each in homepage rank order', () => {
+    const stale = { summary: 'done', summaryArticleCount: 2, memberCount: 4 }
+    const picked = selectStoriesForSummary([
+      candidate({ id: 'st-1', ...stale }),
+      candidate({ id: 'st-2' }),
+      candidate({ id: 'st-3', ...stale }),
+      candidate({ id: 'st-4' }),
+    ])
+    expect(picked).toEqual(['st-2', 'st-4', 'st-1', 'st-3'])
+    expect(
+      selectStoriesForSummary(
+        [candidate({ id: 'st-1', ...stale }), candidate({ id: 'st-2' })],
+        1
+      )
+    ).toEqual(['st-2'])
   })
 
-  it('breaks equal scores by numeric story id for determinism', () => {
-    const picked = selectStoriesForSummary([
-      candidate({ id: 'st-10', score: 2 }),
-      candidate({ id: 'st-9', score: 2 }),
-    ])
-    expect(picked).toEqual(['st-9', 'st-10'])
+  it('caps the selection at the per-run limit, cutting from the bottom of the page', () => {
+    const many = Array.from({ length: 80 }, (_, i) => candidate({ id: `st-${i + 1}` }))
+    const picked = selectStoriesForSummary(many)
+    expect(picked).toHaveLength(60)
+    expect(picked[0]).toBe('st-1')
+    expect(picked[59]).toBe('st-60')
+  })
+})
+
+describe('needsSummary', () => {
+  const NOW = Date.parse('2026-11-29T12:00:00Z')
+  const current = {
+    summary: 'done',
+    summaryArticleCount: 4,
+    memberCount: 4,
+    shortColumnExists: true,
+    shortSummary: 'One sentence card line for the story here.',
+    summaryGeneratedAt: '2026-11-29T06:00:00Z',
+  }
+
+  it('is false for a current summary with its short line', () => {
+    expect(needsSummary(candidate({ id: 'st-1', ...current }), NOW)).toBe(false)
+  })
+
+  it('is true when the short line is missing and the summary is a day old', () => {
+    const c = candidate({
+      id: 'st-1',
+      ...current,
+      shortSummary: null,
+      summaryGeneratedAt: '2026-11-28T11:00:00Z',
+    })
+    expect(needsSummary(c, NOW)).toBe(true)
+  })
+
+  it('does not retry a missing short line written in the last 24h', () => {
+    expect(needsSummary(candidate({ id: 'st-1', ...current, shortSummary: null }), NOW)).toBe(false)
+  })
+
+  it('ignores a missing short line before migration 005 adds the column', () => {
+    const c = candidate({
+      id: 'st-1',
+      ...current,
+      shortColumnExists: false,
+      shortSummary: null,
+      summaryGeneratedAt: null,
+    })
+    expect(needsSummary(c, NOW)).toBe(false)
+  })
+})
+
+describe('maxSummariesPerRun', () => {
+  afterEach(() => {
+    delete process.env.SUMMARY_MAX_PER_RUN
+    jest.restoreAllMocks()
+  })
+
+  it('defaults to 60, accepts plain integers, clamps to the selection limit', () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(maxSummariesPerRun()).toBe(60)
+    process.env.SUMMARY_MAX_PER_RUN = '15'
+    expect(maxSummariesPerRun()).toBe(15)
+    process.env.SUMMARY_MAX_PER_RUN = '500'
+    expect(maxSummariesPerRun()).toBe(60)
+    process.env.SUMMARY_MAX_PER_RUN = '0'
+    expect(maxSummariesPerRun()).toBe(0)
+  })
+
+  it.each(['-3', '1.5', '12abc', 'ten'])('rejects %p with a warning and uses 60', (raw) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    process.env.SUMMARY_MAX_PER_RUN = raw
+    expect(maxSummariesPerRun()).toBe(60)
+    expect(warn).toHaveBeenCalled()
+  })
+})
+
+describe('decideSummaryExit', () => {
+  const run = (over: Record<string, unknown> = {}) => ({
+    summariesGenerated: 10,
+    digestsGenerated: 2,
+    groqCalls: 12,
+    summaryCalls: 10,
+    summaryFailures: 0,
+    digestFailures: 0,
+    ...over,
+  })
+  const base = {
+    keyMissing: false,
+    inCI: true,
+    coverage: { total: 60, summarized: 60 },
+    minCoverage: 0.8,
+  }
+
+  it('is green and quiet with full coverage and no failures, still printing one summary line', () => {
+    const d = decideSummaryExit({ ...base, result: run() })
+    expect(d).toEqual({
+      exitCode: 0,
+      summaryLine:
+        'summaries: 10 calls, 10 written, 0 failed (2 digests); homepage coverage 60/60 (100%)',
+    })
+  })
+
+  it('fails on a 401 from the preflight or a call, whatever the coverage', () => {
+    for (const input of [
+      { ...base, preflightAuthStatus: 401 },
+      { ...base, result: run({ authStatus: 401 }) },
+    ]) {
+      const d = decideSummaryExit(input)
+      expect(d.exitCode).toBe(1)
+      expect(d.failure).toBe(
+        'Groq rejected the API key (HTTP 401); rotate the GROQ_API_KEY secret'
+      )
+    }
+  })
+
+  it('treats a 403 as a failure only through coverage', () => {
+    const ok = decideSummaryExit({
+      ...base,
+      result: run({ authStatus: 403, summaryFailures: 1, stopReason: 'denied' }),
+      coverage: { total: 60, summarized: 55 },
+    })
+    expect(ok.exitCode).toBe(0)
+    expect(ok.warning).toContain('denied')
+    const low = decideSummaryExit({
+      ...base,
+      result: run({ authStatus: 403 }),
+      coverage: { total: 60, summarized: 30 },
+    })
+    expect(low.exitCode).toBe(1)
+    expect(low.failure).toContain('coverage 50% is below 80%')
+  })
+
+  it('fails on a missing key in CI and only warns locally', () => {
+    expect(decideSummaryExit({ ...base, keyMissing: true }).exitCode).toBe(1)
+    const local = decideSummaryExit({
+      ...base,
+      keyMissing: true,
+      inCI: false,
+      coverage: { total: 60, summarized: 0 },
+    })
+    expect(local.exitCode).toBe(0)
+    expect(local.warning).toContain('GROQ_API_KEY is not set')
+  })
+
+  it('fails below the coverage floor even when some calls succeeded', () => {
+    const d = decideSummaryExit({
+      ...base,
+      result: run({ summariesGenerated: 1, summaryFailures: 9 }),
+      coverage: { total: 60, summarized: 47 },
+    })
+    expect(d.exitCode).toBe(1)
+  })
+
+  it('warns with counts and coverage when some calls failed but coverage holds', () => {
+    const d = decideSummaryExit({
+      ...base,
+      result: run({ summariesGenerated: 8, summaryFailures: 2 }),
+      coverage: { total: 60, summarized: 48 },
+    })
+    expect(d.exitCode).toBe(0)
+    expect(d.warning).toBe('2 summary/digest calls failed, coverage 80% (min 80%)')
+  })
+
+  it('fails on a run 401 even when the preflight saw a 403', () => {
+    const d = decideSummaryExit({
+      ...base,
+      preflightAuthStatus: 403,
+      result: run({ authStatus: 401 }),
+    })
+    expect(d.exitCode).toBe(1)
+    expect(d.failure).toContain('Groq rejected the API key')
+  })
+
+  it('floors the measured percent so a miss never prints as "80% is below 80%"', () => {
+    const d = decideSummaryExit({ ...base, result: run(), coverage: { total: 1000, summarized: 799 } })
+    expect(d.exitCode).toBe(1)
+    expect(d.failure).toBe('homepage summary coverage 79% is below 80%')
+    const odd = decideSummaryExit({
+      ...base,
+      result: run(),
+      minCoverage: 0.7,
+      coverage: { total: 100, summarized: 69 },
+    })
+    expect(odd.failure).toBe('homepage summary coverage 69% is below 70%')
+  })
+
+  it('warns "coverage unknown" when coverage could not be read, but still applies 401 and missing key', () => {
+    const unknown = decideSummaryExit({ ...base, result: run(), coverage: null })
+    expect(unknown.exitCode).toBe(0)
+    expect(unknown.warning).toContain('coverage unknown')
+    expect(unknown.summaryLine).toContain('homepage coverage unknown')
+    expect(
+      decideSummaryExit({ ...base, coverage: null, result: run({ authStatus: 401 }) }).exitCode
+    ).toBe(1)
+    expect(decideSummaryExit({ ...base, coverage: null, keyMissing: true }).exitCode).toBe(1)
+  })
+
+  it('treats an empty homepage as covered', () => {
+    expect(
+      decideSummaryExit({ ...base, result: run(), coverage: { total: 0, summarized: 0 } }).exitCode
+    ).toBe(0)
+  })
+})
+
+describe('minHomepageCoverage', () => {
+  afterEach(() => {
+    delete process.env.SUMMARY_MIN_COVERAGE
+    jest.restoreAllMocks()
+  })
+
+  it.each([
+    [undefined, 0.8],
+    ['', 0.8],
+    ['  ', 0.8],
+    ['0.65', 0.65],
+    ['1', 1],
+    ['80', 0.8],
+    ['100', 1],
+    ['1.5', 0.015],
+  ])('reads %p as %p without warning', (raw, expected) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    if (raw !== undefined) process.env.SUMMARY_MIN_COVERAGE = raw
+    expect(minHomepageCoverage()).toBeCloseTo(expected)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it.each(['-0.5', '101', 'abc', '80%', '1e2'])('warns on %p and uses 0.8', (raw) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    process.env.SUMMARY_MIN_COVERAGE = raw
+    expect(minHomepageCoverage()).toBe(0.8)
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns when it resolves to 0', () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {})
+    process.env.SUMMARY_MIN_COVERAGE = '0'
+    expect(minHomepageCoverage()).toBe(0)
+    expect(String(warn.mock.calls[0][0])).toContain('disabled')
+  })
+})
+
+describe('readCoverageWithRetry', () => {
+  beforeEach(() => jest.spyOn(console, 'warn').mockImplementation(() => {}))
+  afterEach(() => jest.restoreAllMocks())
+
+  it('retries a failed read once', async () => {
+    const read = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('connection reset'))
+      .mockResolvedValueOnce({ total: 60, summarized: 50 })
+    expect(await readCoverageWithRetry(read, 2, 0)).toEqual({ total: 60, summarized: 50 })
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns null when both reads fail', async () => {
+    const read = jest.fn().mockRejectedValue(new Error('db down'))
+    expect(await readCoverageWithRetry(read, 2, 0)).toBeNull()
+    expect(read).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -146,12 +421,14 @@ describe('generateSummaries', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     jest.spyOn(console, 'warn').mockImplementation(() => {})
+    jest.spyOn(console, 'log').mockImplementation(() => {})
+    mockHomepageIds.mockResolvedValue(['st-1'])
     calls = []
     missingShortColumn = false
     const sql = jest.fn((strings: TemplateStringsArray, ...values: unknown[]) => {
       const query = strings.join('?')
       calls.push({ query, values })
-      if (query.includes('count(ca.article_id)')) {
+      if (query.includes('AS member_count')) {
         return Promise.resolve([
           {
             id: 'st-1',
@@ -253,7 +530,7 @@ describe('generateSummaries', () => {
     const ids = Array.from({ length: 20 }, (_, i) => `st-${i + 1}`)
     const inner = (mockGetSql.getMockImplementation() as any)()
     mockGetSql.mockReturnValue(((strings: TemplateStringsArray, ...values: unknown[]) => {
-      if (strings.join('?').includes('count(ca.article_id)')) {
+      if (strings.join('?').includes('AS member_count')) {
         return Promise.resolve(
           ids.map((id, i) => ({
             id,
@@ -268,10 +545,214 @@ describe('generateSummaries', () => {
       return inner(strings, ...values)
     }) as any)
 
+    mockHomepageIds.mockResolvedValue(ids)
+
     const result = await generateSummaries(ids)
 
     expect(result.summariesGenerated).toBe(20)
     expect(result.digestsGenerated).toBe(7)
     expect(result.groqCalls).toBe(27)
+  })
+
+  function withCandidates(rows: Record<string, unknown>[]) {
+    const inner = (mockGetSql.getMockImplementation() as any)()
+    mockGetSql.mockReturnValue(((strings: TemplateStringsArray, ...values: unknown[]) => {
+      if (strings.join('?').includes('AS member_count')) return Promise.resolve(rows)
+      return inner(strings, ...values)
+    }) as any)
+  }
+  const row = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    score: 1,
+    summary: null,
+    summary_article_count: null,
+    summary_generated_at: null,
+    category: 'Technology',
+    short_summary: null,
+    has_short_column: true,
+    member_count: 3,
+    ...extra,
+  })
+
+  it('summarises homepage stories the run did not touch, in homepage order, skipping current ones', async () => {
+    mockHomepageIds.mockResolvedValue(['st-7', 'st-1', 'st-3'])
+    withCandidates([
+      row('st-1'),
+      row('st-3'),
+      row('st-7', {
+        summary: 'Current.',
+        short_summary: 'A current one sentence card line here.',
+        summary_article_count: 3,
+      }),
+    ])
+
+    const result = await generateSummaries(['st-1'])
+
+    const updated = calls
+      .filter((c) => c.query.includes('UPDATE story_clusters'))
+      .map((c) => c.values[c.values.length - 1])
+    expect(updated).toEqual(['st-1', 'st-3'])
+    expect(result.summaryCalls).toBe(2)
+  })
+
+  it('stops the ceiling at SUMMARY_MAX_PER_RUN', async () => {
+    process.env.SUMMARY_MAX_PER_RUN = '2'
+    try {
+      mockHomepageIds.mockResolvedValue(['st-1', 'st-2', 'st-3'])
+      withCandidates([row('st-1'), row('st-2'), row('st-3')])
+      const result = await generateSummaries([])
+      expect(result.summaryCalls).toBe(2)
+    } finally {
+      delete process.env.SUMMARY_MAX_PER_RUN
+    }
+  })
+
+  it.each([
+    [401, 'Groq rejected the API key (HTTP 401, code invalid_api_key)'],
+    [403, 'Groq denied access (key lacks access, or the network is blocked) (HTTP 403, code invalid_api_key)'],
+  ])('stops calling on HTTP %i, recording a secret-free reason', async (status, reason) => {
+    mockSummarizePair.mockRejectedValue(
+      Object.assign(new Error('Invalid API Key gsk_secret'), { status, code: 'invalid_api_key' })
+    )
+
+    const result = await generateSummaries(['st-1'])
+
+    expect(result.authStatus).toBe(status)
+    expect(result.stopReason).toBe(reason)
+    expect(result.stopReason).not.toContain('gsk_')
+    expect(mockSummarizeDigest).not.toHaveBeenCalled()
+  })
+
+  it('records the attempt time on an unusable reply for a story that already has a summary', async () => {
+    mockSummarizePair.mockResolvedValue(null)
+    withCandidates([
+      row('st-1', {
+        summary: 'Old.',
+        summary_article_count: 3,
+        summary_generated_at: '2026-01-01T00:00:00Z',
+      }),
+    ])
+
+    const result = await generateSummaries(['st-1'])
+
+    expect(result.summaryCalls).toBe(1)
+    expect(result.summaryFailures).toBe(1)
+    const touch = calls.find(
+      (c) => c.query.includes('UPDATE story_clusters') && c.query.includes('summary IS NOT NULL')
+    )!
+    expect(touch.query).toContain('summary_generated_at = now()')
+    expect(touch.query).not.toContain('summary =')
+  })
+
+  it('never overwrites a stored short summary with NULL', async () => {
+    mockSummarizePair.mockResolvedValue({ long: 'A long paragraph. More.', short: null })
+
+    await generateSummaries(['st-1'])
+
+    const update = calls.find((c) => c.query.includes('UPDATE story_clusters'))!
+    expect(update.query).toContain('COALESCE(?, short_summary)')
+  })
+
+  const transport = () =>
+    new GroqTransportError(Object.assign(new Error('Request timed out.'), { status: 503 }))
+
+  it(`stops after ${MAX_CONSECUTIVE_FAILURES} consecutive transport failures and skips digests`, async () => {
+    const ids = ['st-1', 'st-2', 'st-3', 'st-4', 'st-5']
+    mockHomepageIds.mockResolvedValue(ids)
+    withCandidates(ids.map((id) => row(id)))
+    mockSummarizePair.mockRejectedValue(transport())
+
+    const result = await generateSummaries(['st-1'])
+
+    expect(mockSummarizePair).toHaveBeenCalledTimes(MAX_CONSECUTIVE_FAILURES)
+    expect(result.stopReason).toBe(
+      'stopped after 3 consecutive Groq request failures (last: HTTP 503)'
+    )
+    expect(mockSummarizeDigest).not.toHaveBeenCalled()
+  })
+
+  it('does not trip the breaker on unusable HTTP-200 replies', async () => {
+    const ids = ['st-1', 'st-2', 'st-3', 'st-4', 'st-5']
+    mockHomepageIds.mockResolvedValue(ids)
+    withCandidates(ids.map((id) => row(id)))
+    mockSummarizePair.mockResolvedValue(null)
+
+    const result = await generateSummaries([])
+
+    expect(mockSummarizePair).toHaveBeenCalledTimes(5)
+    expect(result.summaryFailures).toBe(5)
+    expect(result.stopReason).toBeUndefined()
+  })
+
+  it('resets the transport-failure count whenever Groq answers', async () => {
+    const ids = ['st-1', 'st-2', 'st-3', 'st-4', 'st-5']
+    mockHomepageIds.mockResolvedValue(ids)
+    withCandidates(ids.map((id) => row(id)))
+    mockSummarizePair
+      .mockRejectedValueOnce(transport())
+      .mockRejectedValueOnce(transport())
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(transport())
+      .mockRejectedValueOnce(transport())
+
+    await generateSummaries([])
+
+    expect(mockSummarizePair).toHaveBeenCalledTimes(5)
+  })
+
+  it('gives digests the same transport breaker', async () => {
+    const categories = ['A', 'B', 'C', 'D', 'E']
+    const ids = categories.map((_, i) => `st-${i + 1}`)
+    mockHomepageIds.mockResolvedValue([])
+    withCandidates(ids.map((id, i) => row(id, { category: categories[i] })))
+    mockSummarizeDigest.mockRejectedValue(transport())
+
+    const result = await generateSummaries(ids)
+
+    expect(mockSummarizeDigest).toHaveBeenCalledTimes(MAX_CONSECUTIVE_FAILURES)
+    expect(result.digestFailures).toBe(MAX_CONSECUTIVE_FAILURES)
+    expect(result.stopReason).toBe('stopped digests after 3 consecutive Groq request failures')
+  })
+
+  it('keeps going through unusable digests', async () => {
+    const categories = ['A', 'B', 'C', 'D', 'E']
+    const ids = categories.map((_, i) => `st-${i + 1}`)
+    mockHomepageIds.mockResolvedValue([])
+    withCandidates(ids.map((id, i) => row(id, { category: categories[i] })))
+    mockSummarizeDigest.mockResolvedValue('Summary not available')
+
+    const result = await generateSummaries(ids)
+
+    expect(mockSummarizeDigest).toHaveBeenCalledTimes(6) // trending + 5 categories
+    expect(result.digestFailures).toBe(6)
+  })
+
+  it('a batch-level 429 stops the pass with a limit reason, no auth status, and no digests', async () => {
+    const { APIError } = jest.requireActual('groq-sdk/error') as typeof import('groq-sdk/error')
+    const ids = ['st-1', 'st-2', 'st-3']
+    mockHomepageIds.mockResolvedValue(ids)
+    withCandidates(ids.map((id) => row(id)))
+    mockSummarizePair.mockRejectedValue(
+      APIError.generate(
+        429,
+        { error: { message: 'Rate limit reached', type: 'tokens', code: 'rate_limit_exceeded' } },
+        undefined,
+        {}
+      )
+    )
+
+    const result = await generateSummaries(['st-1'])
+
+    expect(mockSummarizePair).toHaveBeenCalledTimes(1)
+    expect(result.stopReason).toBe(
+      'Groq limit reached during story summaries (HTTP 429, code rate_limit_exceeded)'
+    )
+    expect(result.authStatus).toBeUndefined()
+    expect(mockSummarizeDigest).not.toHaveBeenCalled()
+  })
+
+  it('asks for the bounded batch request options on digests', async () => {
+    await generateSummaries(['st-1'])
+    expect(mockSummarizeDigest.mock.calls[0][1]).toEqual({ fallbackOnLimit: false, batch: true })
   })
 })

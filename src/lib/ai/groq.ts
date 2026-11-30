@@ -5,10 +5,24 @@ import { Article, StoryCluster } from '@/types'
 import { ENV_DEFAULTS, envBool, envInt, envString } from '@/lib/config/env'
 import { clipAtWord } from '@/lib/utils'
 import { sliceWholeCodePoints } from '@/lib/utils/codePoints'
+import {
+  GroqTransportError,
+  describeGroqError,
+  isGroqAuthError,
+  isGroqRateLimitError,
+  isGroqTransportFailure,
+} from '@/lib/ai/groqErrors'
 
 // Lazy: groq-sdk throws at construction when the key is missing, which would
 // crash consumers at import time before their own no-key guards can run.
 let _groq: Groq | null = null
+/**
+ * Per-request options for the ingest batch job. A brown-out must not stretch a
+ * call past 20 s or have the SDK retry it more than once: the summary loop
+ * stops after a few consecutive failures, inside the job's 45-minute limit.
+ */
+export const BATCH_REQUEST_OPTIONS = { timeout: 20_000, maxRetries: 1 } as const
+
 function getGroq(): Groq {
   if (!_groq) _groq = new Groq({ apiKey: process.env.GROQ_API_KEY })
   return _groq
@@ -106,7 +120,17 @@ function releaseGroqSlot() {
   if (next) next()
 }
 
-async function groqCall<T>(opName: string, call: () => Promise<T>): Promise<T> {
+/**
+ * retryRateLimits: false on the batch path. Its SDK client already retries
+ * once (BATCH_REQUEST_OPTIONS), and a 429 must end the summary loop at once,
+ * so a second retry layer here would multiply requests for nothing.
+ */
+async function groqCall<T>(
+  opName: string,
+  call: () => Promise<T>,
+  opts: { retryRateLimits?: boolean } = {}
+): Promise<T> {
+  const retryRateLimits = opts.retryRateLimits ?? true
   await acquireGroqSlot()
   try {
     let attempt = 0
@@ -116,12 +140,9 @@ async function groqCall<T>(opName: string, call: () => Promise<T>): Promise<T> {
         const res = await call()
         return res
       } catch (err: any) {
-        const msg = err?.message || String(err)
-        const status = err?.status || err?.code || err?.error?.code
-        const is429 =
-          /429|rate_limit/i.test(msg) || status === 429 || status === 'rate_limit_exceeded'
-        console.warn(`⚠️ Groq error in ${opName}:`, { status, message: msg })
-        if (is429 && attempt < GROQ_RETRY_MAX) {
+        const is429 = isGroqRateLimitError(err)
+        console.warn(`⚠️ Groq error in ${opName}:`, describeGroqError(err))
+        if (is429 && retryRateLimits && attempt < GROQ_RETRY_MAX) {
           const jitter = Math.floor(Math.random() * 200)
           await sleep(delay + jitter)
           attempt++
@@ -157,71 +178,8 @@ function noteIfTruncated(opName: string, completion: any, effectiveHeadroom?: nu
   }
 }
 
-// Helper function to check if error is a rate limit error
-function isRateLimitError(error: any): boolean {
-  if (!error) return false
-
-  const errorMessage = error.message || error.toString() || ''
-  const errorCode = error.code || error.error?.code || ''
-
-  return (
-    errorMessage.includes('rate_limit_exceeded') ||
-    errorMessage.toLowerCase().includes('spend_limit_reached') ||
-    errorMessage.toLowerCase().includes('spend limit') ||
-    errorMessage.includes('429') ||
-    errorCode === 'rate_limit_exceeded' ||
-    errorCode === 'spend_limit_reached' ||
-    error.status === 429 ||
-    errorMessage.includes('Rate limit reached')
-  )
-}
-
-export async function summarizeArticle(content: string, maxLength: number = 150): Promise<string> {
-  const ALLOW_FALLBACK = envBool(
-    'SUMMARY_FALLBACK_ON_LIMIT',
-    ENV_DEFAULTS.summaryFallbackOnLimit
-  )
-  try {
-    const completion = await groqCall('summarizeArticle', () =>
-      getGroq().chat.completions.create({
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a professional news summarizer. Create concise, informative summaries.',
-          },
-          {
-            role: 'user',
-            content: `Summarize this article in ${maxLength} characters or less. Focus on the key facts and main points:\n\n${content}`,
-          },
-        ],
-        model: MODEL_QUALITY,
-        max_completion_tokens: 100 + REASONING_HEADROOM,
-        temperature: 0.3,
-        ...summaryReasoningParams(MODEL_QUALITY),
-      })
-    )
-
-    noteIfTruncated('summarizeArticle', completion)
-    return completion.choices[0]?.message?.content?.trim() || 'Summary not available'
-  } catch (error) {
-    if (isRateLimitError(error)) {
-      console.warn('⚠️ Rate/Spend limit during article summarization — using fallback summary')
-      if (!ALLOW_FALLBACK) throw error
-      // Fallback: simple heuristic summary from first sentence(s), strip any HTML
-      const text = (content || '')
-        .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      const cut = text.indexOf('.')
-      return (cut > 40 ? text.slice(0, cut + 1) : text.slice(0, Math.min(maxLength, 200))) || ''
-    }
-    console.error('Error summarizing article', error)
-    return 'Summary not available'
-  }
-}
+// Rate/spend limit detection lives in groqErrors (shared with the batch job).
+const isRateLimitError = isGroqRateLimitError
 
 export async function summarizeCluster(
   articles: Article[],
@@ -314,7 +272,7 @@ ${contentToSummarize}
       const head = titles.slice(0, 3).join(' • ')
       return head || ''
     }
-    console.error('Error summarizing cluster:', error)
+    console.error('Error summarizing cluster:', describeGroqError(error))
     return 'An error occurred while generating the cluster summary.'
   }
 }
@@ -356,7 +314,8 @@ export function parseClusterSummaryPair(text: string | undefined): ClusterSummar
  * Batch-job variant of summarizeCluster: one call returns both the long
  * paragraph and the one-sentence card line, so storing the short form costs
  * no extra Groq call. Uncached (callers persist durably). Throws on rate/spend
- * limits; returns null when the reply is unusable.
+ * limits and on a rejected key (401/403), GroqTransportError when the request
+ * itself failed; returns null only when Groq answered with an unusable reply.
  */
 export async function summarizeClusterWithShort(
   articles: Article[],
@@ -392,20 +351,28 @@ ${buildClusterPromptSources(articles, caps)}
         response_format: { type: 'json_object' },
         max_completion_tokens: 420 + REASONING_HEADROOM,
         ...summaryReasoningParams(MODEL_QUALITY),
-      })
+      }, BATCH_REQUEST_OPTIONS),
+      { retryRateLimits: false }
     )
     noteIfTruncated('summarizeClusterWithShort', completion)
     return parseClusterSummaryPair(completion.choices[0]?.message?.content?.trim())
   } catch (error) {
-    if (isRateLimitError(error)) throw error
-    console.error('Error summarizing cluster (long + short):', error)
+    // A rejected key fails every later call too: surface it so the batch job
+    // stops and fails loudly instead of counting it as one unusable reply.
+    if (isRateLimitError(error) || isGroqAuthError(error)) throw error
+    console.error('Error summarizing cluster (long + short):', describeGroqError(error))
+    // The request failing (no status, 408, 5xx) feeds the batch breaker; any
+    // other 4xx (e.g. 400 json_validate_failed) is Groq answering with an
+    // unusable reply.
+    if (isGroqTransportFailure(error)) throw new GroqTransportError(error)
     return null
   }
 }
 
 export async function summarizeCategoryDigest(
   content: string,
-  opts?: { fallbackOnLimit?: boolean }
+  /** batch: the ingest job's call, bounded by BATCH_REQUEST_OPTIONS; request failures throw GroqTransportError. */
+  opts?: { fallbackOnLimit?: boolean; batch?: boolean }
 ): Promise<string> {
   const ALLOW_FALLBACK =
     opts?.fallbackOnLimit ??
@@ -446,7 +413,8 @@ ${content}`
         response_format: { type: 'json_object' },
         max_completion_tokens: 170 + REASONING_HEADROOM,
         ...summaryReasoningParams(MODEL_QUALITY),
-      })
+      }, opts?.batch ? BATCH_REQUEST_OPTIONS : undefined),
+      { retryRateLimits: !opts?.batch }
     )
 
     // Most truncation-prone of the live sites: it must close a JSON object, so
@@ -455,6 +423,9 @@ ${content}`
     const content = completion.choices[0]?.message?.content?.trim()
     return content || 'Summary not available'
   } catch (error) {
+    // A revoked key fails every later call: rethrow so the batch stops (the
+    // live route maps a throw to the same 502 as the sentinel string).
+    if (isGroqAuthError(error)) throw error
     if (isRateLimitError(error)) {
       console.warn('⚠️ Rate/Spend limit during category summarization')
       if (!ALLOW_FALLBACK) throw error
@@ -466,7 +437,10 @@ ${content}`
         .slice(0, 3)
       return fallback.join(' • ') || 'Summary not available'
     }
-    console.error('Error summarizing category digest:', error)
+    console.error('Error summarizing category digest:', describeGroqError(error))
+    // The batch job tells a failed request from an unusable reply (its
+    // breaker counts only the former); the live route keeps the sentinel.
+    if (opts?.batch && isGroqTransportFailure(error)) throw new GroqTransportError(error)
     return 'Summary not available'
   }
 }
@@ -624,7 +598,7 @@ ${JSON.stringify(articleSummaries)}
       console.warn('⚠️ Rate limit hit during article clustering - not caching this failure')
       throw error // Re-throw rate limit errors to be handled upstream
     }
-    console.error('Error clustering articles:', error)
+    console.error('Error clustering articles:', describeGroqError(error))
     return []
   }
 }
@@ -743,7 +717,7 @@ ${JSON.stringify(briefs)}`
       })
     )
   } catch (e) {
-    console.warn('batchAssessSeverityLLM failed; ambiguous clusters will stay as Other', e)
+    console.warn('batchAssessSeverityLLM failed; ambiguous clusters will stay as Other', describeGroqError(e))
   }
 
   return results
@@ -829,7 +803,7 @@ ${JSON.stringify(brief)}
   } catch (e) {
     // Bind the cause: without it an exhausted token budget and a 500 look
     // identical in the log, which is how the empty-completion bug hid.
-    console.warn('LLM severity failed; defaulting to Other', e)
+    console.warn('LLM severity failed; defaulting to Other', describeGroqError(e))
     return { level: 0, label: 'Other', reasons: [] }
   }
 }
@@ -939,7 +913,7 @@ ${JSON.stringify(briefs)}
     await setCachedData(cacheKey, merged, 600)
     return merged
   } catch (error) {
-    console.warn('LLM merge failed, returning original clusters', error)
+    console.warn('LLM merge failed, returning original clusters', describeGroqError(error))
     return clusters
   }
 }

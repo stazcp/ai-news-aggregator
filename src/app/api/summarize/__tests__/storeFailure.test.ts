@@ -7,7 +7,6 @@ jest.mock('@/lib/evidence/db', () => ({
 }))
 
 jest.mock('@/lib/ai/groq', () => ({
-  summarizeArticle: jest.fn(),
   summarizeCategoryDigest: jest.fn(),
   summarizeCluster: jest.fn(),
 }))

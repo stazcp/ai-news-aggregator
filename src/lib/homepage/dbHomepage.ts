@@ -6,13 +6,13 @@ import { buildCategorySummaryPayload, filterByTopic, getCacheTtl, topicForCatego
 import { getSummaryCacheKey, shouldPersistSummaryToCache } from '../ai/summaryCache'
 import { TOPIC_KEYWORDS, matchesTopic } from '../topics'
 import { linkRelatedClusters } from '../clustering/textCluster'
-import type { HomepageData } from './homepageGenerator'
+import type { HomepageData } from './types'
 import { Article, StoryCluster } from '@/types'
 import { readStoredMediaFields } from '../youtube/constants'
+import { STORY_WINDOW_HOURS, fetchHomepageClusterRows } from './storySelection'
 
-// Stories younger than this (by cluster last_seen_at / article published_at) are shown
-const STORY_WINDOW_HOURS = 48
-const STORY_LIMIT = 60
+// Stories younger than STORY_WINDOW_HOURS (by cluster last_seen_at / article
+// published_at) are shown; the story choice itself lives in storySelection.
 const UNCLUSTERED_LIMIT = 100
 // Trending topics derive from entity mentions over the last 24h
 const TRENDING_ENTITY_POOL = 40
@@ -42,18 +42,6 @@ const DB_LAST_GOOD_REFRESH_SECONDS = 3600
 // Digest rows using these categories describe the whole day, not a single topic
 const TRENDING_DIGEST_CATEGORIES = new Set(['trending', 'all', 'today', 'overall'])
 const TRENDING_DIGEST_LABEL = "Today's top stories"
-
-interface ClusterRow {
-  id: string
-  title: string
-  category: string | null
-  summary: string | null
-  short_summary?: string | null
-  severity_level: number | null
-  severity_label: string | null
-  score: number | null
-  image_urls: unknown
-}
 
 interface ArticleRow {
   cluster_id?: string
@@ -300,16 +288,7 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
     )
   }
 
-  const clusterRows = (await sql`
-    -- short_summary via to_jsonb: reads NULL (not an error) while migration
-    -- 005 has not been applied, so this can deploy before the column exists.
-    SELECT id, title, category, summary, to_jsonb(story_clusters) ->> 'short_summary' AS short_summary,
-           severity_level, severity_label, score, image_urls
-    FROM story_clusters
-    WHERE last_seen_at > ${clusterAnchor}::timestamptz - interval '1 hour' * ${STORY_WINDOW_HOURS}
-    ORDER BY score DESC NULLS LAST, last_seen_at DESC
-    LIMIT ${STORY_LIMIT}
-  `) as ClusterRow[]
+  const clusterRows = await fetchHomepageClusterRows(sql, clusterAnchor)
 
   // Nothing below can change the outcome once there are no clusters (the UI
   // renders clusters only), so stop before four more queries.

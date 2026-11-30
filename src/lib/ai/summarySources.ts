@@ -1,7 +1,7 @@
 // Resolves what /api/summarize may summarize from the homepage snapshot the
 // server already serves, so prompt text never comes from the request body.
 import { getCachedDbHomepage } from '@/lib/homepage/dbHomepage'
-import type { HomepageData } from '@/lib/homepage/homepageGenerator'
+import type { HomepageData } from '@/lib/homepage/types'
 import { buildCategorySummaryPayload, filterByTopic, isUsableClusterSummary } from '@/lib/utils'
 import { sliceWholeCodePoints } from '@/lib/utils/codePoints'
 import { shouldPersistSummaryToCache } from '@/lib/ai/summaryCache'
