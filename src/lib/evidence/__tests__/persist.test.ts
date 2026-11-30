@@ -6,6 +6,7 @@ import {
   isSlimRawJson,
   sanitizeArticleText,
   slimRawJson,
+  slimRawJsonParam,
   stripUnstorable,
   toDate,
 } from '../persist'
@@ -58,14 +59,14 @@ describe('articleBody', () => {
     const article = makeArticle('https://example.com/a')
     article.content = 'Intro sentence. The full video description goes on and on.'
     article.description = 'The full video description…'
-    expect(articleBody(article)).toBe(`${article.description}\n\n${article.content}`)
+    expect(articleBody(article)).toBe(`${article.description}\n${article.content}`)
   })
 
-  it('drops an RSS teaser that appears verbatim inside the content markup (as on main)', () => {
+  it('drops an RSS teaser that appears verbatim inside the content markup, storing clean text', () => {
     const article = makeArticle('https://example.com/a')
     article.description = 'Lead text...'
     article.content = '<p>Lead text...</p>'
-    expect(articleBody(article)).toBe('<p>Lead text...</p>')
+    expect(articleBody(article)).toBe('Lead text...')
   })
 
   it('keeps only the full description for a video (300-char cut + full text)', () => {
@@ -81,14 +82,14 @@ describe('articleBody', () => {
     const article = makeArticle('https://example.com/a')
     article.description = 'AI…'
     article.content = 'Regulators discussed how AI models are trained.'
-    expect(articleBody(article)).toBe(`AI…\n\n${article.content}`)
+    expect(articleBody(article)).toBe(`AI…\n${article.content}`)
   })
 
   it('keeps both when a truncated description is not a lead of the content', () => {
     const article = makeArticle('https://example.com/a')
     article.content = 'Completely different body text.'
     article.description = 'Some other teaser…'
-    expect(articleBody(article)).toBe('Some other teaser…\n\nCompletely different body text.')
+    expect(articleBody(article)).toBe('Some other teaser…\nCompletely different body text.')
   })
 
   it('keeps the full content when the description is its lead paragraph', () => {
@@ -102,7 +103,7 @@ describe('articleBody', () => {
     const article = makeArticle('https://example.com/a')
     article.description = 'summary text'
     article.content = 'different full text'
-    expect(articleBody(article)).toBe('summary text\n\ndifferent full text')
+    expect(articleBody(article)).toBe('summary text\ndifferent full text')
   })
 
   it('collapses identical description and content', () => {
@@ -242,14 +243,14 @@ describe('stripUnstorable', () => {
     // against the live database — the earlier assumption that raw_json was
     // inherently safe was wrong.
     const dirty = makeArticle('https://example.com/a')
-    dirty.title = 'Rocket \uD83D launch'
+    dirty.source = { name: 'Rocket \uD83D News', url: 'https://example.com' }
 
     const before = JSON.stringify(slimRawJson(dirty))
     expect(before).toContain('\\ud83d') // would reach Postgres and be rejected
 
     const after = JSON.stringify(slimRawJson(sanitizeArticleText(dirty)))
     expect(after).not.toContain('\\ud83d')
-    expect(JSON.parse(after).title).toBe('Rocket  launch')
+    expect(JSON.parse(after).source.name).toBe('Rocket  News')
   })
 
   it('sanitizes every field raw_json carries, not just the title', () => {
@@ -334,21 +335,42 @@ describe('slimRawJson', () => {
     imageHeight: 480,
   }
 
-  it('keeps only the slim contract keys', () => {
-    const slim = JSON.parse(JSON.stringify(slimRawJson(full)))
+  it('keeps only what no column holds: image fields and the source object', () => {
+    const slim = JSON.parse(JSON.stringify(slimRawJson({ ...full, urlToImage: 'https://example.com/i.jpg' })))
     expect(slim).toEqual({
-      id: 'a1',
-      title: 'Test Article',
-      url: 'https://example.com/a',
-      urlToImage: '',
+      urlToImage: 'https://example.com/i.jpg',
       imageWidth: 640,
       imageHeight: 480,
-      publishedAt: new Date('2026-01-01').toISOString(),
       source: { name: 'Test', url: 'https://example.com' },
-      category: 'World News',
     })
-    expect(slim).not.toHaveProperty('description')
-    expect(slim).not.toHaveProperty('content')
+    // Columns already hold these; body text lives in articles.body
+    for (const k of ['id', 'title', 'url', 'publishedAt', 'category', 'description', 'content', 'summary']) {
+      expect(slim).not.toHaveProperty(k)
+    }
+  })
+
+  it('omits empty values and returns null when nothing is left', () => {
+    const bare = { ...makeArticle('https://example.com/a'), source: { name: '', url: '' } }
+    expect(slimRawJson(bare)).toBeNull()
+    expect(slimRawJsonParam(bare)).toBeNull()
+    expect(JSON.parse(slimRawJsonParam(full) as string)).not.toHaveProperty('urlToImage')
+  })
+
+  it('trims a legacy stored raw_json (old slim or full feed shape) to the new contract', () => {
+    const legacy = {
+      id: 'x', title: 't', url: 'u', publishedAt: 'p', category: 'c',
+      urlToImage: 'https://example.com/i.jpg', imageWidth: 10,
+      source: { name: 'Outlet', url: 'https://outlet.example', id: 'feed' },
+      description: 'd', content: '<p>c</p>',
+    }
+    expect(isSlimRawJson(legacy)).toBe(false)
+    const trimmed = slimRawJson(legacy as unknown as Article)
+    expect(trimmed).toEqual({
+      urlToImage: 'https://example.com/i.jpg',
+      imageWidth: 10,
+      source: { name: 'Outlet', url: 'https://outlet.example' },
+    })
+    expect(isSlimRawJson(trimmed)).toBe(true)
   })
 
   it('omits absent optional image dimensions after serialization', () => {
@@ -396,16 +418,29 @@ describe('slimRawJson', () => {
 
 describe('isSlimRawJson', () => {
   it('rejects raw_json still carrying body text keys', () => {
-    expect(isSlimRawJson({ id: 'a1', content: 'text' })).toBe(false)
-    expect(isSlimRawJson({ id: 'a1', description: 'text' })).toBe(false)
+    expect(isSlimRawJson({ urlToImage: 'i', content: 'text' })).toBe(false)
+    expect(isSlimRawJson({ urlToImage: 'i', description: 'text' })).toBe(false)
+  })
+
+  it('rejects keys a column already holds', () => {
+    expect(isSlimRawJson({ id: 'a1', title: 't', source: { name: 'Test' } })).toBe(false)
   })
 
   it('rejects extra keys nested in source', () => {
-    expect(isSlimRawJson({ id: 'a1', source: { name: 'Test', url: 'u', feed: 'rss' } })).toBe(false)
+    expect(isSlimRawJson({ source: { name: 'Test', url: 'u', feed: 'rss' } })).toBe(false)
   })
 
-  it('accepts a subset of the slim keys', () => {
-    expect(isSlimRawJson({ id: 'a1', title: 't', source: { name: 'Test' } })).toBe(true)
+  it('rejects empty values the trim would drop', () => {
+    expect(isSlimRawJson({ urlToImage: '', source: { name: 'Test' } })).toBe(false)
+    expect(isSlimRawJson({})).toBe(false)
+  })
+
+  it('accepts a subset of the slim keys in any key order (jsonb reorders keys)', () => {
+    expect(isSlimRawJson({ source: { url: 'u', name: 'Test' }, imageWidth: 3 })).toBe(true)
+  })
+
+  it('treats SQL-null-like and non-object values as nothing to do', () => {
+    for (const v of [null, 'x', 3, [1]]) expect(isSlimRawJson(v)).toBe(true)
   })
 })
 

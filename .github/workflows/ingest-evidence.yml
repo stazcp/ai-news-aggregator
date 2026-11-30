@@ -53,6 +53,12 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           TRANSFORMERS_CACHE_DIR: .cache/transformers
           FEED_LOG_LEVEL: warn
+          # Vector retention: after persisting and backfilling, this step
+          # deletes article_chunks of articles published more than this many
+          # days before the newest one (default 7, floor 3: clustering reads
+          # the last 48 h of vectors). Articles themselves are never deleted.
+          # Optional repo variable (whole number, clamped to 3–365); unset means the default.
+          CHUNK_RETENTION_DAYS: ${{ vars.CHUNK_RETENTION_DAYS }}
 
       - name: Extract entities
         run: pnpm run extract:entities

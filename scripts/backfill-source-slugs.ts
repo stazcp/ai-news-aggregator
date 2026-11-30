@@ -21,7 +21,6 @@ async function main() {
       SELECT id, source,
         raw_json->'source'->>'name' AS name,
         raw_json->'source'->>'url'  AS source_url,
-        raw_json->>'url'            AS article_url,
         raw_json->>'sourceType'     AS source_type,
         url
       FROM articles
@@ -47,7 +46,8 @@ async function main() {
               name: (r.name as string | null) ?? (r.source as string),
               url: r.source_url as string | null,
             },
-            url: r.article_url as string | null,
+            // The url column: raw_json no longer repeats it (slimRawJson)
+            url: r.url as string,
           },
           [r.url as string]
         ),

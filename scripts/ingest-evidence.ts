@@ -1,6 +1,6 @@
 import './load-env'
 import { fetchAllNews } from '@/lib/news/newsService'
-import { backfillMissingChunks, persistArticles } from '@/lib/evidence/persist'
+import { backfillMissingChunks, persistArticles, pruneExpiredChunks } from '@/lib/evidence/persist'
 
 // Evidence ingestion is independent of PROJECT_PAUSED: it makes no LLM calls
 // (embeddings run locally) and exists precisely to accumulate history even
@@ -24,11 +24,28 @@ async function main() {
   } catch (err) {
     console.error('⚠️ backfillMissingChunks failed; continuing so clustering still runs:', err)
   }
+  // Vector retention: chunks of articles older than CHUNK_RETENTION_DAYS
+  // (default 7) are deleted. Derived data, re-creatable from articles.body, so
+  // this is on by default. Same degrade-not-abort rule as backfill: a failed
+  // prune is retried next run and must not skip entity extraction/clustering.
+  let pruned = 0
+  let retentionDays: number | undefined
+  try {
+    const prune = await pruneExpiredChunks()
+    pruned = prune.deleted
+    retentionDays = prune.retentionDays
+  } catch (err) {
+    console.error('⚠️ pruneExpiredChunks failed; continuing so clustering still runs:', err)
+  }
   const seconds = Math.round((Date.now() - started) / 1000)
+  const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`
   console.log(
     `done in ${seconds}s — inserted ${result.inserted} new articles ` +
-      `(${result.skippedExisting} already stored), embedded ${result.chunksEmbedded} chunks` +
-      (backfilled > 0 ? `, backfilled ${backfilled} chunks for earlier partial runs` : '')
+      `(${result.skippedExisting} already stored), body ${kb(result.bodyBytes)} stored (clean text), ` +
+      `embedded ${result.chunksEmbedded} chunks` +
+      (backfilled > 0 ? `, backfilled ${backfilled} chunks for earlier partial runs` : '') +
+      `, pruned ${pruned} chunks` +
+      (retentionDays !== undefined ? ` older than ${retentionDays} days` : ' (prune failed)')
   )
 }
 
