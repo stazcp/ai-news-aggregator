@@ -24,11 +24,9 @@ export const ENV_DEFAULTS = {
   feedItemsPerFeed: 25,
   newsGlobalLimit: 2000,
 
-  // Evidence chunk backfill window (days), anchored on the newest article's
-  // published_at, never on the clock: a clock window empties when ingest
-  // stalls. Bounds backfillMissingChunks so a TRUNCATE of article_chunks does
-  // not re-embed the whole archive and refill Neon's 1 GB limit.
-  chunkWindowDays: 14,
+  // Evidence chunk windows (backfill + vector retention) live next to the code
+  // that enforces them: CHUNK_RETENTION_DAYS / CHUNK_WINDOW_DAYS in
+  // src/lib/evidence/persist.ts (DEFAULT_CHUNK_RETENTION_DAYS).
 
   // Clustering
   preclusterThreshold: 0.42,

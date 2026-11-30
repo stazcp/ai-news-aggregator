@@ -36,8 +36,14 @@ yarn-error.log*
 # vercel
 .vercel
 
-# local scripts
-/scripts
+# local scripts: untracked files under scripts/ stay local; the pipeline and
+# maintenance scripts are tracked (existing ones were force-added, new ones
+# are re-included here so a plain `git add` picks them up)
+/scripts/*
+!/scripts/compact-storage.ts
+
+# local backups written by scripts/compact-storage.ts --apply (original rows)
+/backups/
 
 # typescript
 *.tsbuildinfo

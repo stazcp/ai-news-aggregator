@@ -211,6 +211,40 @@ The app is highly configurable through environment variables:
 
 - `NEXT_PUBLIC_SUMMARY_ON_DEMAND` (boolean): When `true` (default), summaries are triggered manually via a button. The summary card uses content-based width until the summary is available; when `false`, summaries load automatically on intersection.
 
+## 🗄️ Storage
+
+The evidence archive in Neon Postgres only grows, so each row is kept small:
+
+- **Articles are never deleted.** `articles.body` holds **clean plain text**: HTML tags, scripts, styles and comments removed, entities decoded, whitespace collapsed (one newline per paragraph), and the feed's snippet dropped when it is only the start of the full text (`htmlToText` / `articleBody` in `src/lib/evidence/`). An article with no text (only an image) stores the image's alt text, or its title when there is none. **Stored bodies are plain text and must never be rendered as HTML**: they can contain literal tag text (an article about `<br>` keeps the characters `<br>`), so always render them as text.
+- **`articles.raw_json`** keeps only what no column holds: `urlToImage`, `imageWidth`/`imageHeight`, the original `source` `{name, url}`, and `sourceType`/`videoId` for videos. Title, URL, date and category live in their columns.
+- **Chunk vectors (`article_chunks`) are kept for 7 days of data** (articles published within 7 days of the newest one). The ingest step deletes older chunks after persisting; they are derived data, rebuildable from `articles.body`. Override with the repo variable `CHUNK_RETENTION_DAYS` (a whole number, clamped to 3–365 days: 3 keeps the 48 h clustering window covered). Chunk backfill never re-embeds outside this window.
+- **TOAST compression**: migration `008_storage_settings.sql` switches `body`, `raw_json` and chunk `text` to lz4 for new values.
+
+The ingest summary line prints rows inserted, clean body bytes stored and chunks pruned.
+
+**Migration 008**: run `pnpm db:migrate` immediately after this change is merged. 008 is additive (lz4 for new values and a nullable `articles.body_format` column, no rewrite), and until it runs, new rows are stored clean but not stamped.
+
+**One-time backfill of rows stored before clean text** (by hand). Deploy the clean-text ingest first, then run, in this order:
+
+```bash
+pnpm db:migrate              # 008: lz4 + the articles.body_format stamp column (--apply refuses without it)
+pnpm db:compact              # dry run: scans 2,000 rows, reports what would change; read-only
+pnpm db:compact --apply      # rewrites bodies + raw_json in batches; resumable
+```
+
+Ingest stamps every new row `body_format = 1` once the column exists (until then it leaves the column out), and the backfill stamps each row it rewrites; stamped rows are never cleaned again. Article ids sort as text, so rows the old ingest code writes during a run can land behind the cursor — another reason to deploy first.
+
+`--apply` first writes each batch's original `id`, `body` and `raw_json` to a new gzip NDJSON file under `backups/` (git-ignored; one file per run, never overwritten; the path is printed at the start; only the file name is kept in the cursor) and syncs it to disk before that batch's UPDATE. It refuses to start if the folder is not writable or has under 1 GB free. Keep the files: Neon's own restore window is short. To put originals back:
+
+```bash
+pnpm db:compact --restore backups/<file>.ndjson.gz [--restore backups/<older>.ndjson.gz]   # dry run
+pnpm db:compact --restore backups/<file>.ndjson.gz --apply
+```
+
+All files are checked to exist and be readable before anything starts. Several files are read newest first, and per id each field (`body`, `raw_json`) comes from the first record that holds it, so an older file's `raw_json` still applies when a newer record has only a body; repeats are skipped. A body is only put back on a row that still holds exactly what compaction wrote; a backup record without that check (`newBodyMd5`) is refused unless `--force-unguarded` is passed. A file cut short by a crash is read up to the cut, with a warning. Restored rows get `body_format` NULL again.
+
+It runs a plain `VACUUM` (over a WebSocket session; needs Node 22+; it must finish within 60 s on that connection, otherwise the run stops and tells you to VACUUM from psql and re-run) before it starts and every 3,000 rewritten rows so freed space is reused, and prints the cluster size (sum of `pg_database_size`) along the way. Before every batch it stops, resumably, if the cluster is at or above 900 MB (`--ceiling-mb`) or more than 40 MB (`--max-growth-mb`) over the size when the pass started, even after a VACUUM. The cursor lives in `app_settings`; re-running continues where it stopped, and after a completed pass the next run starts a new pass that skips stamped rows. Flags: `--from <id>`, `--limit <rows>`, `--batch <n>`, `--pause-ms <ms>`, `--vacuum-every <rows>`, `--max-growth-mb <MB>`, `--ceiling-mb <MB>`, `--backup-dir <dir>`, `--reset-cursor`, `--force-unguarded` (restore only). It never runs `VACUUM FULL`: freed space is reused by later ingest rather than returned to Neon.
+
 ## 🔧 API Endpoints
 
 - `GET /api/news` - Fetch all news articles

@@ -1,15 +1,18 @@
 import './load-env'
 import { getSql } from '@/lib/evidence/db'
-import { isSlimRawJson, slimRawJson } from '@/lib/evidence/persist'
+import { isSlimRawJson, slimRawJsonParam } from '@/lib/evidence/persist'
 import { Article } from '@/types'
 
-// Rewrites articles.raw_json to the slim contract (see slimRawJson): body text
-// lives ONLY in articles.body, so content/description and any other legacy
-// keys are dropped. Idempotent: rows whose raw_json already matches the slim
-// shape are left untouched.
+// Rewrites articles.raw_json to the slim contract (see slimRawJson): only the
+// image fields, the source object and sourceType/videoId are kept; everything
+// a column already holds (title, url, dates, category, body text) is dropped.
+// scripts/compact-storage.ts does the same together with the body cleanup in
+// one row rewrite — prefer it; this script stays for the raw_json-only case.
+// Idempotent: rows whose raw_json already matches the slim shape are skipped.
 //
-// Optional retention lever, OFF by default: EVIDENCE_RAWJSON_NULL_AFTER_DAYS=N
-// additionally nulls raw_json on articles published more than N days ago.
+// Writes only with --apply (`pnpm db:slim --apply`). Optional retention lever,
+// OFF by default: EVIDENCE_RAWJSON_NULL_AFTER_DAYS=N additionally nulls
+// raw_json on articles published more than N days ago (also --apply only).
 const BATCH_SIZE = 500
 
 async function dbStats(): Promise<{ db: string; raw: string }> {
@@ -23,9 +26,13 @@ async function dbStats(): Promise<{ db: string; raw: string }> {
 }
 
 async function main() {
+  // Writes only with --apply (the trimmed contract now drops keys older rows
+  // still carry, so a bare invocation must not rewrite the table).
+  const apply = process.argv.includes('--apply')
   const sql = getSql()
   const before = await dbStats()
   console.log(`before: db ${before.db}, raw_json bytes ${before.raw}`)
+  if (!apply) console.log('dry run — counting only; pass --apply to rewrite (or use pnpm db:compact)')
 
   let scanned = 0
   let updated = 0
@@ -42,12 +49,17 @@ async function main() {
     scanned += rows.length
 
     const changed = rows
-      .filter((r) => !isSlimRawJson(r.raw_json as Record<string, unknown>))
+      .filter((r) => !isSlimRawJson(r.raw_json))
       .map((r) => ({
         id: r.id as string,
-        slim: JSON.stringify(slimRawJson(r.raw_json as Article)),
+        // null when nothing is left to keep → SQL NULL (not jsonb 'null')
+        slim: slimRawJsonParam(r.raw_json as Partial<Article>),
       }))
     if (changed.length === 0) continue
+    if (!apply) {
+      updated += changed.length
+      continue
+    }
 
     await sql`
       UPDATE articles a
@@ -60,10 +72,10 @@ async function main() {
     `
     updated += changed.length
   }
-  console.log(`slimmed ${updated} of ${scanned} rows`)
+  console.log(`${apply ? 'slimmed' : 'would slim'} ${updated} of ${scanned} rows`)
 
   const days = Number(process.env.EVIDENCE_RAWJSON_NULL_AFTER_DAYS)
-  if (Number.isFinite(days) && days > 0) {
+  if (apply && Number.isFinite(days) && days > 0) {
     let pruned = 0
     for (;;) {
       // Each pass nulls rows still matching the predicate, so the matching set
