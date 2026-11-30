@@ -513,17 +513,3 @@ export async function getStoryClusters(articles: Article[]): Promise<{
     return { clusters: [], rateLimited: false } // Return empty array to gracefully fallback to individual articles
   }
 }
-
-/**
- * Finds all articles that were not included in any story cluster.
- * @param allArticles - The complete list of articles.
- * @param clusters - The list of story clusters.
- * @returns An array of unclustered articles.
- */
-export function getUnclusteredArticles(
-  allArticles: Article[],
-  clusters: StoryCluster[]
-): Article[] {
-  const clusteredIds = new Set(clusters.flatMap((c) => c.articleIds))
-  return allArticles.filter((a) => !clusteredIds.has(a.id))
-}

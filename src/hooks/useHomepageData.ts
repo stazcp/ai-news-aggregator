@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { HomepageData as BaseHomepageData } from '@/lib/homepage/homepageGenerator'
+import { HomepageData as BaseHomepageData } from '@/lib/homepage/types'
 
 export interface HomepageData extends BaseHomepageData {
   fromCache: boolean

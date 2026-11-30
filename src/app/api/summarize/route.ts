@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getCachedSummary, setCachedSummary } from '@/lib/cache'
 import { summarizeCategoryDigest, summarizeCluster } from '@/lib/ai/groq'
+import { describeGroqError } from '@/lib/ai/groqErrors'
 import {
   CATEGORY_ID_PATTERN,
   CLUSTER_ID_PATTERN,
@@ -252,7 +253,8 @@ export async function POST(request: Request) {
     } catch (error) {
       console.error(
         `❌ [Summarize] ${req.kind} generation failed:`,
-        (error as Error)?.message ?? error
+        // Groq errors: status, code and a 200-char message only.
+        describeGroqError(error)
       )
       return jsonError('Summary unavailable', 502)
     }

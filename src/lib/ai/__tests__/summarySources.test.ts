@@ -33,7 +33,7 @@ import {
   resolveCategorySource,
   resolveClusterSource,
 } from '../summarySources'
-import type { HomepageData } from '@/lib/homepage/homepageGenerator'
+import type { HomepageData } from '@/lib/homepage/types'
 import type { Article, StoryCluster } from '@/types'
 
 const mockGetCachedData = getCachedData as jest.Mock

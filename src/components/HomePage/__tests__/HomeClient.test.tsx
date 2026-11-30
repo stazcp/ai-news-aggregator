@@ -33,8 +33,6 @@ jest.mock('@/components/NewsList', () => ({
     return null
   },
 }))
-jest.mock('@/components/RefreshStatusBar', () => ({ __esModule: true, default: () => null }))
-jest.mock('@/hooks/use-refresh-status', () => ({ useRefreshIndicator: () => ({}) }))
 let mockQueryOverride: Record<string, unknown> | null = null
 let mockUseRealHook = false
 jest.mock('@/hooks/useHomepageData', () => ({

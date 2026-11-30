@@ -13,6 +13,8 @@ interface StoryClusterCardProps {
   cluster: StoryCluster
   relatedClusters?: StoryCluster[]
   isFirst?: boolean // Indicates if this is the first story (above-the-fold)
+  /** Mount expanded: restores a reader-opened card that remounts (it moved section). */
+  initialExpanded?: boolean
   onExpansionChange?: (expanded: boolean) => void
   onRelatedClick?: (id: string) => void
 }
@@ -21,13 +23,14 @@ export default function StoryClusterCard({
   cluster,
   relatedClusters,
   isFirst = false,
+  initialExpanded = false,
   onExpansionChange,
   onRelatedClick,
 }: StoryClusterCardProps) {
   const articles = cluster.articles || []
   const sourceCount = articles.length
   const latestArticle = articles[0]
-  const [isExpanded, setIsExpanded] = useState<boolean>(isFirst)
+  const [isExpanded, setIsExpanded] = useState<boolean>(isFirst || initialExpanded)
 
   const publishedLabel = useMemo(
     () => formatPublishedLabel(latestArticle?.publishedAt),

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getHomepageSnapshot } from '@/lib/homepage/dbHomepage'
-import { HomepageData as BaseHomepageData } from '@/lib/homepage/homepageGenerator'
+import { HomepageData as BaseHomepageData } from '@/lib/homepage/types'
 import { isProjectPaused } from '@/lib/config/projectState'
 
 // Only a fresh snapshot may be cached by the CDN (a degraded fallback copy is
