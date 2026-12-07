@@ -1,0 +1,125 @@
+import {
+  JUDGE_CACHE_TTL_SECONDS,
+  JUDGE_PAIRS_PER_CALL,
+  MergeJudge,
+  buildJudgePrompt,
+  judgePairKey,
+  parseJudgeReply,
+  type JudgePair,
+  type VerdictCache,
+} from '../mergeJudge'
+
+const h = (title: string) => ({ title, outlet: 'ap', date: '2026-11-29' })
+const pair = (n: number): JudgePair => ({ a: [h(`Story ${n} A`)], b: [h(`Story ${n} B`)] })
+/** A reply saying yes to the pairs listed, for a batch of n. */
+const reply = (n: number, yes: number[]) =>
+  JSON.stringify({ answers: Array.from({ length: n }, (_, i) => ({ pair: i + 1, same: yes.includes(i + 1) })) })
+
+function memoryCache(): VerdictCache & { store: Map<string, string>; ttls: number[] } {
+  const store = new Map<string, string>()
+  const ttls: number[] = []
+  return {
+    store,
+    ttls,
+    get: async (k) => store.get(k) ?? null,
+    set: async (k, v, ttl) => {
+      store.set(k, v)
+      ttls.push(ttl)
+    },
+  }
+}
+
+beforeEach(() => jest.spyOn(console, 'warn').mockImplementation(() => {}))
+afterEach(() => jest.restoreAllMocks())
+
+describe('parseJudgeReply', () => {
+  it('reads one verdict per pair', () => {
+    expect(parseJudgeReply(reply(3, [1, 3]), 3)).toEqual({
+      same: [true, false, true],
+      answered: [true, true, true],
+    })
+  })
+  it('treats a missing, malformed or duplicate answer as no, and leaves it unanswered', () => {
+    const text = JSON.stringify({
+      answers: [{ pair: 1, same: true }, { pair: 1, same: false }, { pair: 2, same: 'yes' }, { pair: 9, same: true }],
+    })
+    expect(parseJudgeReply(text, 3)).toEqual({ same: [true, false, false], answered: [true, false, false] })
+    expect(parseJudgeReply('not json', 2)).toEqual({ same: [false, false], answered: [false, false] })
+    expect(parseJudgeReply(null, 1).same).toEqual([false])
+  })
+})
+
+describe('prompt and cache key', () => {
+  it('lists every pair with headline, outlet and date', () => {
+    const text = buildJudgePrompt([pair(1), pair(2)])
+    expect(text).toContain('Pair 2\nA:\n  - "Story 2 A" (ap, 2026-11-29)')
+    expect(text).toContain('"answers"')
+  })
+  it('keys a pair by its judged headlines, whatever the order', () => {
+    const p = { a: [h('x'), h('y')], b: [h('z')] }
+    expect(judgePairKey(p)).toBe(judgePairKey({ a: [h('z')], b: [h('y'), h('x')] }))
+    expect(judgePairKey(p)).not.toBe(judgePairKey({ a: [h('x')], b: [h('z')] }))
+  })
+})
+
+describe('MergeJudge', () => {
+  it(`batches ${JUDGE_PAIRS_PER_CALL} pairs per call and returns verdicts in order`, async () => {
+    const call = jest.fn(async (_s: string, user: string) => {
+      const n = (user.match(/^Pair \d+$/gm) ?? []).length
+      return reply(n, [1])
+    })
+    const judge = new MergeJudge({ call })
+    const verdicts = await judge.decide(Array.from({ length: 25 }, (_, i) => pair(i)))
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(verdicts[0]).toBe(true)
+    expect(verdicts[1]).toBe(false)
+    expect(verdicts[20]).toBe(true)
+    expect(judge.stats).toMatchObject({ calls: 2, confirmed: 2, rejected: 23, fallback: 0 })
+  })
+
+  it('stops at the call ceiling and leaves the rest to the fallback rule', async () => {
+    const call = jest.fn(async () => reply(JUDGE_PAIRS_PER_CALL, []))
+    const judge = new MergeJudge({ call, maxCalls: 1 })
+    const verdicts = await judge.decide(Array.from({ length: 30 }, (_, i) => pair(i)))
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(verdicts.slice(0, 20).every((v) => v === false)).toBe(true)
+    expect(verdicts.slice(20).every((v) => v === undefined)).toBe(true)
+    expect(judge.stats.fallback).toBe(10)
+  })
+
+  it('answers cached pairs without a call and caches new answered verdicts for 72h', async () => {
+    const cache = memoryCache()
+    cache.store.set(judgePairKey(pair(1)), 'yes')
+    const call = jest.fn(async () => reply(1, [1]))
+    const judge = new MergeJudge({ call, cache })
+    expect(await judge.decide([pair(1)])).toEqual([true])
+    expect(call).not.toHaveBeenCalled()
+    expect(await judge.decide([pair(2)])).toEqual([true])
+    expect(cache.store.get(judgePairKey(pair(2)))).toBe('yes')
+    expect(cache.ttls).toEqual([JUDGE_CACHE_TTL_SECONDS])
+    expect(judge.stats).toMatchObject({ calls: 1, cached: 1 })
+  })
+
+  it('does not cache a pair the reply left unanswered', async () => {
+    const cache = memoryCache()
+    const judge = new MergeJudge({ call: async () => JSON.stringify({ answers: [] }), cache })
+    expect(await judge.decide([pair(1)])).toEqual([false])
+    expect(cache.store.size).toBe(0)
+  })
+
+  it('falls back on a failed call and stops calling after an auth or rate-limit error', async () => {
+    const call = jest.fn(async () => {
+      throw Object.assign(new Error('rate limited'), { status: 429 })
+    })
+    const judge = new MergeJudge({ call })
+    const verdicts = await judge.decide(Array.from({ length: 45 }, (_, i) => pair(i)))
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(verdicts.every((v) => v === undefined)).toBe(true)
+    expect(judge.stats).toMatchObject({ failures: 1, fallback: 45, stopped: 'rate limit' })
+  })
+
+  it('without a key, decides nothing and makes no call', async () => {
+    const judge = new MergeJudge({ call: null })
+    expect(await judge.decide([pair(1)])).toEqual([undefined])
+  })
+})

@@ -449,8 +449,11 @@ describe('generateSummaries', () => {
         }
       }
       if (query.includes('SELECT category FROM category_digests')) return Promise.resolve([])
-      if (query.includes('SELECT title, summary FROM story_clusters')) {
-        return Promise.resolve([{ title: 'Chip rules tighten', summary: 'Long.' }])
+      // Digest inputs: the requested homepage stories, by id
+      if (query.includes('SELECT id, title, summary FROM story_clusters')) {
+        return Promise.resolve(
+          (values[0] as string[]).map((id) => ({ id, title: 'Chip rules tighten', summary: 'Long.' }))
+        )
       }
       return Promise.resolve([])
     })
@@ -703,7 +706,8 @@ describe('generateSummaries', () => {
   it('gives digests the same transport breaker', async () => {
     const categories = ['A', 'B', 'C', 'D', 'E']
     const ids = categories.map((_, i) => `st-${i + 1}`)
-    mockHomepageIds.mockResolvedValue([])
+    // Digests are written from the homepage's stories
+    mockHomepageIds.mockResolvedValue(ids)
     withCandidates(ids.map((id, i) => row(id, { category: categories[i] })))
     mockSummarizeDigest.mockRejectedValue(transport())
 
@@ -717,7 +721,8 @@ describe('generateSummaries', () => {
   it('keeps going through unusable digests', async () => {
     const categories = ['A', 'B', 'C', 'D', 'E']
     const ids = categories.map((_, i) => `st-${i + 1}`)
-    mockHomepageIds.mockResolvedValue([])
+    // Digests are written from the homepage's stories
+    mockHomepageIds.mockResolvedValue(ids)
     withCandidates(ids.map((id, i) => row(id, { category: categories[i] })))
     mockSummarizeDigest.mockResolvedValue('Summary not available')
 

@@ -351,8 +351,8 @@ function stopReasonFor(error: unknown, stage: string): string {
 }
 
 /**
- * Top categories among this run's stories: most stories first, then best
- * score, then name — deterministic for a given snapshot.
+ * Top categories among the given stories: most stories first, then best
+ * score (callers pass homepage rank position), then name — deterministic for a given snapshot.
  */
 export function selectDigestCategories(
   candidates: { category: string | null; score: number | null }[],
@@ -405,7 +405,7 @@ function toSummaryArticle(row: MemberRow): Article {
 /**
  * Generates long-form summaries for every story the homepage will show whose
  * stored summary is missing or stale (needsSummary), in homepage rank order,
- * plus one digest per top category of this run's stories per UTC day.
+ * plus one digest per top category of the homepage's stories per UTC day.
  * Bounded Groq usage: at most maxSummariesPerRun() summaries plus
  * 1 + MAX_DIGESTS_PER_RUN digests. Skips gracefully when GROQ_API_KEY is
  * absent; stops calling (without throwing, `stopReason` set) on a rate/spend
@@ -468,7 +468,6 @@ export async function generateSummaries(storyIds: string[]): Promise<SummaryRunR
     ids.map((id) => candidateById.get(id)).filter((c): c is SummaryCandidate => !!c)
   // Homepage rank order: the ceiling then cuts from the bottom of the page.
   const homepageCandidates = pick(homepageIds)
-  const runCandidates = pick(storyIds)
   const toSummarize = selectStoriesForSummary(homepageCandidates, maxSummaries)
   if (homepageCandidates.length > 0) {
     console.log(
@@ -572,7 +571,15 @@ export async function generateSummaries(storyIds: string[]): Promise<SummaryRunR
   // A brown-out that tripped the story breaker would fail the digests too.
   if (breakerTripped) return result
   const digestDate = new Date().toISOString().slice(0, 10) // UTC date, matches the PK
-  const categories = [TRENDING_DIGEST_CATEGORY, ...selectDigestCategories(runCandidates)]
+  // Digests describe what the homepage shows: its stories in homepage rank
+  // order (never hidden repeats, never the frozen stored score). The rank
+  // position stands in for the score in selectDigestCategories.
+  const rankedForDigest = homepageCandidates.map((c, i) => ({
+    id: c.id,
+    category: c.category,
+    score: homepageCandidates.length - i,
+  }))
+  const categories = [TRENDING_DIGEST_CATEGORY, ...selectDigestCategories(rankedForDigest)]
   const existingRows = await sql`
     SELECT category FROM category_digests
     WHERE digest_date = ${digestDate} AND category = ANY(${categories})
@@ -582,20 +589,17 @@ export async function generateSummaries(storyIds: string[]): Promise<SummaryRunR
   for (const category of categories) {
     if (category !== TRENDING_DIGEST_CATEGORY && existing.has(category)) continue
     if (result.groqCalls >= maxGroqCalls) break
-    const stories =
-      category === TRENDING_DIGEST_CATEGORY
-        ? await sql`
-            SELECT title, summary FROM story_clusters
-            WHERE id = ANY(${storyIds})
-            ORDER BY score DESC NULLS LAST, id
-            LIMIT ${DIGEST_STORY_CAP}
-          `
-        : await sql`
-            SELECT title, summary FROM story_clusters
-            WHERE id = ANY(${storyIds}) AND category = ${category}
-            ORDER BY score DESC NULLS LAST, id
-            LIMIT ${DIGEST_STORY_CAP}
-          `
+    const digestIds = rankedForDigest
+      .filter((c) => category === TRENDING_DIGEST_CATEGORY || c.category === category)
+      .slice(0, DIGEST_STORY_CAP)
+      .map((c) => c.id)
+    if (digestIds.length === 0) continue
+    // Read after the summary pass above, so fresh summaries are included
+    const fetched = await sql`
+      SELECT id, title, summary FROM story_clusters WHERE id = ANY(${digestIds})
+    `
+    const byId = new Map(fetched.map((r) => [r.id as string, r]))
+    const stories = digestIds.map((id) => byId.get(id)).filter((r) => !!r) as typeof fetched
     if (stories.length === 0) continue
     const notes = stories
       .map((s) => `- ${s.title}${s.summary ? `: ${(s.summary as string).slice(0, 200)}` : ''}`)

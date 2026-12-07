@@ -12,7 +12,7 @@ import { readStoredMediaFields } from '../youtube/constants'
 import { STORY_WINDOW_HOURS, fetchHomepageClusterRows } from './storySelection'
 
 // Stories younger than STORY_WINDOW_HOURS (by cluster last_seen_at / article
-// published_at) are shown; the story choice itself lives in storySelection.
+// published_at) are shown; the story choice and order live in storySelection.
 const UNCLUSTERED_LIMIT = 100
 // Trending topics derive from entity mentions over the last 24h
 const TRENDING_ENTITY_POOL = 40
@@ -361,7 +361,14 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
       summary: row.summary || undefined,
       shortSummary: row.short_summary?.trim() || undefined,
       imageUrls: imageUrls.length > 0 ? imageUrls : undefined,
-      score: typeof row.score === 'number' ? row.score : undefined,
+      // The read-time rank the page is ordered by (storyRanking), not the
+      // stored write-time score, so anything that re-sorts by score agrees.
+      score:
+        typeof row.rank_score === 'number'
+          ? row.rank_score
+          : typeof row.score === 'number'
+            ? row.score
+            : undefined,
       severity:
         row.severity_level != null || row.severity_label
           ? { level: row.severity_level ?? 0, label: row.severity_label || 'Other' }

@@ -90,10 +90,27 @@ let entityRows: any[]
 let digestRows: any[]
 let lastSeenRows: any[]
 
+// Member times in the fixture are written for an anchor of 08-30 10:30; a
+// test that moves the anchor gets them moved with it, so the stories stay
+// inside the selection's breadth window.
+const FIXTURE_ANCHOR = Date.parse('2026-08-30T10:30:00.000Z')
+function clusterRowsAtAnchor() {
+  const anchor = Date.parse(String(lastSeenRows[0]?.last_updated ?? ''))
+  if (!Number.isFinite(anchor)) return clusterRows
+  const shift = anchor - FIXTURE_ANCHOR
+  return clusterRows.map((row) => ({
+    ...row,
+    members: row.members?.map((m: any) => ({
+      ...m,
+      published_at: new Date(Date.parse(m.published_at) + shift).toISOString(),
+    })),
+  }))
+}
+
 const mockSql = jest.fn((strings: TemplateStringsArray) => {
   const query = Array.isArray(strings) ? strings.join(' ') : String(strings)
   if (query.includes('max(last_seen_at)')) return Promise.resolve(lastSeenRows)
-  if (query.includes('FROM story_clusters')) return Promise.resolve(clusterRows)
+  if (query.includes('FROM story_clusters')) return Promise.resolve(clusterRowsAtAnchor())
   if (query.includes('NOT EXISTS')) return Promise.resolve(unclusteredRows)
   if (query.includes('FROM cluster_articles ca')) return Promise.resolve(memberRows)
   if (query.includes('FROM article_entities')) return Promise.resolve(entityRows)
@@ -122,6 +139,11 @@ beforeEach(() => {
       severity_label: 'Tech/Business',
       score: 9.5,
       image_urls: ['https://img.example/a.jpg', 'https://img.example/b.jpg'],
+      // Member rows the selection query returns (storySelection)
+      members: [
+        { id: 'ev-1', source: 'the-verge', title: 'Nvidia hit by new export rules', published_at: '2026-08-30T08:00:00.000Z' },
+        { id: 'ev-2', source: 'reuters', title: 'Chip rules ripple through supply chain', published_at: '2026-08-30T07:00:00.000Z' },
+      ],
     },
     {
       id: 'st-1',
@@ -132,6 +154,11 @@ beforeEach(() => {
       severity_label: null,
       score: 3.1,
       image_urls: null,
+      // Two outlets: the page never shows a single-outlet story
+      members: [
+        { id: 'ev-3', source: 'bbc-news', title: 'Fed watchers eye cuts', published_at: '2026-08-30T06:00:00.000Z' },
+        { id: 'ev-3b', source: 'ft', title: 'Rate cut bets build', published_at: '2026-08-30T06:00:00.000Z' },
+      ],
     },
   ]
 
@@ -224,7 +251,7 @@ afterEach(() => {
 })
 
 describe('getHomepageDataFromDb', () => {
-  it('returns stories in DB score order with stable ids, severity, score and imageUrls', async () => {
+  it('returns stories in read-time rank order with stable ids, severity, score and imageUrls', async () => {
     const result = await getHomepageDataFromDb()
 
     expect(result).not.toBeNull()
@@ -233,7 +260,9 @@ describe('getHomepageDataFromDb', () => {
     const [top, second] = result!.storyClusters
     expect(top.clusterTitle).toBe('Chip export rules tighten')
     expect(top.articleIds).toEqual(['ev-1', 'ev-2'])
-    expect(top.score).toBe(9.5)
+    // The read-time rank (anchor 10:30; outlets counted at 08:00 and 07:00),
+    // not the stored score of 9.5
+    expect(top.score).toBeCloseTo(Math.log(1 + 0.5 ** (2.5 / 8) + 0.5 ** (3.5 / 8)), 6)
     expect(top.severity).toEqual({ level: 3, label: 'Tech/Business' })
     expect(top.imageUrls).toEqual(['https://img.example/a.jpg', 'https://img.example/b.jpg'])
 

@@ -131,6 +131,20 @@ describe('matchClustersToStories', () => {
     expect(assigned.get(0)).toBe('st-9')
   })
 
+  it('needs two shared articles: one shared article never hands over a 2-member story', () => {
+    // 1 shared / min(3, 2) = 0.5 meets the ratio, but one article is not evidence
+    const one = matchClustersToStories(
+      [{ index: 0, memberIds: ['a', 'x', 'y'] }],
+      [{ id: 'st-1', memberIds: ['a', 'b'] }]
+    )
+    expect(one.size).toBe(0)
+    const two = matchClustersToStories(
+      [{ index: 0, memberIds: ['a', 'b', 'y'] }],
+      [{ id: 'st-1', memberIds: ['a', 'b'] }]
+    )
+    expect(two.get(0)).toBe('st-1')
+  })
+
   it('ignores stories and clusters with empty member sets', () => {
     const assigned = matchClustersToStories(
       [{ index: 0, memberIds: [] }],

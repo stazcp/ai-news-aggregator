@@ -181,6 +181,47 @@ function noteIfTruncated(opName: string, completion: any, effectiveHeadroom?: nu
 // Rate/spend limit detection lives in groqErrors (shared with the batch job).
 const isRateLimitError = isGroqRateLimitError
 
+/** The cheaper configured model (GROQ_MODEL_FAST), used by the ingest's judge and classifier. */
+export function fastModelName(): string {
+  return MODEL_FAST
+}
+
+/**
+ * One bounded JSON request to the fast model for the ingest batch job (merge
+ * judge, story classifier): BATCH_REQUEST_OPTIONS (20 s, one SDK retry), no
+ * 429 retry loop, light reasoning. Returns the reply text, or null when the
+ * model returned nothing. Every failure throws; callers classify it with
+ * groqErrors and fall back, the run never fails on it.
+ */
+export async function fastJsonBatchCall(
+  opName: string,
+  system: string,
+  user: string,
+  answerTokens: number
+): Promise<string | null> {
+  const completion = await groqCall(
+    opName,
+    () =>
+      getGroq().chat.completions.create(
+        {
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+          model: MODEL_FAST,
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          max_completion_tokens: answerTokens + REASONING_HEADROOM,
+          ...summaryReasoningParams(MODEL_FAST),
+        },
+        BATCH_REQUEST_OPTIONS
+      ),
+    { retryRateLimits: false }
+  )
+  noteIfTruncated(opName, completion)
+  return completion.choices[0]?.message?.content?.trim() || null
+}
+
 export async function summarizeCluster(
   articles: Article[],
   length: 'short' | 'long' = 'long',
