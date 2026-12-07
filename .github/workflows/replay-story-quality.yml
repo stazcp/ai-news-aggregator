@@ -1,5 +1,6 @@
 # temporary — remove before the PR
-# One-off replay of the story-quality windows with real Groq judge/classify calls.
+# One-off replay of story-quality window w1 with real Groq judge/classify calls.
+# Budget: starts at 43/60, so this run can make at most 17 calls (judge cap 14 + classify cap 3).
 # Reads the database only (every query in a READ ONLY transaction); writes nothing to it.
 # Runs only when this file itself is pushed to fix/story-quality.
 name: Replay Story Quality (temporary)
@@ -39,31 +40,27 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Dump the three windows (read-only)
+      - name: Dump window w1 (read-only)
         run: |
           mkdir -p "$REPLAY_DIR"
-          echo '{"used":10}' > "$REPLAY_DIR/groq-budget.json"
-          pnpm exec tsx -r tsconfig-paths/register scripts/replay-story-quality/dump-windows.ts \
-            2026-12-05T05:00:00Z 2026-12-04T00:00:00Z 2026-12-03T00:00:00Z
+          echo '{"used":43}' > "$REPLAY_DIR/groq-budget.json"
+          pnpm exec tsx -r tsconfig-paths/register scripts/replay-story-quality/dump-windows.ts 2026-12-04T00:00:00Z
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
 
-      # Sequential; the shell's -e/pipefail stops at the first non-zero exit.
-      - name: Replay w0, w1, w2
+      - name: Replay w1
         shell: bash # explicit bash = -eo pipefail, so a failing replay is not masked by tee
         run: |
-          for w in w0 w1 w2; do
-            echo "== $w"
-            pnpm exec tsx -r tsconfig-paths/register scripts/replay-story-quality/replay3.ts "$w" 2>&1 | tee "$REPLAY_DIR/run-$w.log"
-          done
+          pnpm exec tsx -r tsconfig-paths/register scripts/replay-story-quality/replay3.ts w1 2>&1 | tee "$REPLAY_DIR/run-w1.log"
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MERGE_JUDGE_MAX_CALLS: '14'
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: replay-story-quality
+          name: replay-story-quality-w1
           path: |
             replay-out/result-*.md
             replay-out/run-*.log

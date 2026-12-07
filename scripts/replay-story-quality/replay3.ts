@@ -31,7 +31,7 @@ async function main() {
   const { outletFromSource } = await import('../../src/lib/clustering/sourceDiversity')
   const { deterministicClusters } = await import('../../src/lib/clustering/deterministicClusters')
   const { parseVectorText } = await import('../../src/lib/clustering/embeddingMerge')
-  const { MergeJudge } = await import('../../src/lib/clustering/mergeJudge')
+  const { MergeJudge, DEFAULT_JUDGE_MAX_CALLS, JUDGE_MAX_CALLS_ENV } = await import('../../src/lib/clustering/mergeJudge')
   const { classifyStories } = await import('../../src/lib/clustering/storyClassifier')
   const { selectShownStories } = await import('../../src/lib/homepage/storyRanking')
   const { storyCategory } = await import('../../src/lib/evidence/clusterPersist')
@@ -64,7 +64,7 @@ async function main() {
   const judge = new MergeJudge({
     call,
     cache: { get: async (k) => jc[k] ?? null, set: async (k, v) => { jc[k] = v; writeFileSync(jcFile, JSON.stringify(jc)) } },
-    maxCalls: 8,
+    maxCalls: Number(process.env[JUDGE_MAX_CALLS_ENV] || DEFAULT_JUDGE_MAX_CALLS),
   })
 
   let rows = (JSON.parse(readFileSync(W.art, 'utf8')) as any[]).map((r) => ({ ...r, body: String(r.body ?? '').slice(0, 2000) }))
