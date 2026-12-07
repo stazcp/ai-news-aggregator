@@ -1,0 +1,71 @@
+# temporary — remove before the PR
+# One-off replay of the story-quality windows with real Groq judge/classify calls.
+# Reads the database only (every query in a READ ONLY transaction); writes nothing to it.
+# Runs only when this file itself is pushed to fix/story-quality.
+name: Replay Story Quality (temporary)
+
+on:
+  push:
+    branches: [fix/story-quality]
+    paths: ['.github/workflows/replay-story-quality.yml']
+
+concurrency:
+  group: replay-story-quality
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      REPLAY_DIR: ${{ github.workspace }}/replay-out
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Dump the three windows (read-only)
+        run: |
+          mkdir -p "$REPLAY_DIR"
+          echo '{"used":10}' > "$REPLAY_DIR/groq-budget.json"
+          pnpm exec tsx -r tsconfig-paths/register scripts/replay-story-quality/dump-windows.ts \
+            2026-12-05T05:00:00Z 2026-12-04T00:00:00Z 2026-12-03T00:00:00Z
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+      # Sequential; the shell's -e/pipefail stops at the first non-zero exit.
+      - name: Replay w0, w1, w2
+        shell: bash # explicit bash = -eo pipefail, so a failing replay is not masked by tee
+        run: |
+          for w in w0 w1 w2; do
+            echo "== $w"
+            pnpm exec tsx -r tsconfig-paths/register scripts/replay-story-quality/replay3.ts "$w" 2>&1 | tee "$REPLAY_DIR/run-$w.log"
+          done
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: replay-story-quality
+          path: |
+            replay-out/result-*.md
+            replay-out/run-*.log
+            replay-out/groq-budget.json
+          if-no-files-found: warn
