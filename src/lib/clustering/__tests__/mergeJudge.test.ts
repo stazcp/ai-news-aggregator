@@ -1,4 +1,6 @@
 import {
+  DEFAULT_JUDGE_MAX_CALLS,
+  JUDGE_CACHE_PREFIX,
   JUDGE_CACHE_TTL_SECONDS,
   JUDGE_PAIRS_PER_CALL,
   MergeJudge,
@@ -55,6 +57,18 @@ describe('prompt and cache key', () => {
     expect(text).toContain('Pair 2\nA:\n  - "Story 2 A" (ap, 2026-11-29)')
     expect(text).toContain('"answers"')
   })
+  it('treats different reports or reactions from one hearing or release as the same event', () => {
+    const text = buildJudgePrompt([pair(1)])
+    expect(text).toMatch(
+      /Different reports, quotes, takeaways or reactions from the same hearing, testimony, document release or joint announcement are the SAME event/
+    )
+    // Different events on one topic stay separate
+    expect(text).toContain('the same topic, person, company or country but a different event')
+  })
+  it('keys verdicts under a prefix bumped with the prompt', () => {
+    expect(JUDGE_CACHE_PREFIX).toBe('merge-judge:v2:')
+    expect(judgePairKey(pair(1)).startsWith(JUDGE_CACHE_PREFIX)).toBe(true)
+  })
   it('keys a pair by its judged headlines, whatever the order', () => {
     const p = { a: [h('x'), h('y')], b: [h('z')] }
     expect(judgePairKey(p)).toBe(judgePairKey({ a: [h('z')], b: [h('y'), h('x')] }))
@@ -77,6 +91,13 @@ describe('MergeJudge', () => {
     expect(judge.stats).toMatchObject({ calls: 2, confirmed: 2, rejected: 23, fallback: 0 })
   })
 
+  it('allows 14 calls per run by default', async () => {
+    expect(DEFAULT_JUDGE_MAX_CALLS).toBe(14)
+    const call = jest.fn(async (_s: string, user: string) => reply((user.match(/^Pair \d+$/gm) ?? []).length, []))
+    const judge = new MergeJudge({ call })
+    await judge.decide(Array.from({ length: JUDGE_PAIRS_PER_CALL * 20 }, (_, i) => pair(i)))
+    expect(call).toHaveBeenCalledTimes(14)
+  })
   it('stops at the call ceiling and leaves the rest to the fallback rule', async () => {
     const call = jest.fn(async () => reply(JUDGE_PAIRS_PER_CALL, []))
     const judge = new MergeJudge({ call, maxCalls: 1 })

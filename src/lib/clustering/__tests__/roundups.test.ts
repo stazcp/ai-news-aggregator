@@ -1,4 +1,5 @@
 import {
+  isNewscastWrapHeadline,
   isShoppingRoundupStory,
   isSportsStory,
   shoppingRoundupPattern,
@@ -45,6 +46,30 @@ describe('shopping roundup detector', () => {
         'U.S. shoppers spent billions on Black Friday while seeking wide-ranging deals',
       ])
     ).toBe(false)
+  })
+})
+
+// Headlines from the 2026-12-01..04 production windows.
+describe('newscast wrap detector', () => {
+  it.each([
+    'News Wrap: Congress approves bill to force release of more Epstein records',
+    'PBS News Wrap: Powerful storm brings flash floods to Southern California',
+    '12/2: CBS Evening News',
+    '12/2: The Takeout with Major Garrett',
+    'Latest news bulletin | December 2nd, 2026 – Morning',
+    'Nvidia CEO Jensen Huang testifies in public Senate hearing over suspected Chinese spy and more top headlines',
+  ])('flags %s', (headline) => {
+    expect(isNewscastWrapHeadline(headline)).toBe(true)
+  })
+
+  it.each([
+    'House lawmakers leave marathon Huang briefing with more questions',
+    "WATCH LIVE: Nvidia's Jensen Huang expected to testify in Senate hearing after alleged spy affair",
+    'Ukraine war briefing: Rare Russian daylight barrage an attempt to ‘break’ Ukraine, Zelenskyy says',
+    'Trump heads to Arizona to highlight jobs tied to AI boom after a week of bruising Nvidia headlines',
+    'CBS News poll: Americans split on tariffs',
+  ])('does not flag %s', (headline) => {
+    expect(isNewscastWrapHeadline(headline)).toBe(false)
   })
 })
 

@@ -17,12 +17,13 @@ import { isGroqAuthError, isGroqRateLimitError, describeGroqError } from '@/lib/
  */
 
 export const JUDGE_PAIRS_PER_CALL = 20
-export const DEFAULT_JUDGE_MAX_CALLS = 8
+export const DEFAULT_JUDGE_MAX_CALLS = 14
 export const JUDGE_MAX_CALLS_ENV = 'MERGE_JUDGE_MAX_CALLS'
 /** Headlines shown per cluster: the ones nearest its centroid. */
 export const JUDGE_HEADLINES_PER_CLUSTER = 4
 export const JUDGE_CACHE_TTL_SECONDS = 72 * 3600
-export const JUDGE_CACHE_PREFIX = 'merge-judge:v1:'
+/** Bumped with the prompt, so verdicts from an older prompt are not reused. */
+export const JUDGE_CACHE_PREFIX = 'merge-judge:v2:'
 /** Answer budget per call (the model's reasoning headroom is added on top). */
 const JUDGE_ANSWER_TOKENS = 700
 
@@ -77,7 +78,8 @@ export function buildJudgePrompt(pairs: JudgePair[]): string {
     .map((p, i) => `Pair ${i + 1}\nA:\n${p.a.map(line).join('\n')}\nB:\n${p.b.map(line).join('\n')}`)
     .join('\n\n')
   return `For each pair, decide whether group A and group B report the SAME specific news event, or B directly continues A's story (its aftermath, reaction or next step).
-Answer true only for the same incident, announcement, vote, trial, deal, game or release.
+Answer true only for the same incident, announcement, vote, trial, hearing, deal, game or release.
+Different reports, quotes, takeaways or reactions from the same hearing, testimony, document release or joint announcement are the SAME event: answer true.
 Answer false for: the same topic, person, company or country but a different event; different games or matches; a roundup, listicle, preview or weekly summary versus one specific event; shopping deals.
 Return exactly {"answers":[{"pair":1,"same":true},{"pair":2,"same":false}]} with one entry per pair.
 

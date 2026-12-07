@@ -8,7 +8,7 @@ import {
   type MergeLogEntry,
 } from './embeddingMerge'
 import type { MergeJudge } from './mergeJudge'
-import { isShoppingRoundupHeadline } from './roundups'
+import { isNewscastWrapHeadline, isShoppingRoundupHeadline } from './roundups'
 import { ENV_DEFAULTS, envInt, envNumber } from '@/lib/config/env'
 
 /** Newest first, ties by id: the one article order every pass uses. */
@@ -39,7 +39,9 @@ export function withholdRoundupVectors(
  * deterministic rules are the fallback), then category severity and score.
  * Shopping-roundup articles (roundups.ts) keep their TF-IDF clustering but
  * their vectors are withheld from the embedding merge, so recurring deal
- * posts cannot seed or join a merge. With no vectors at all the embedding
+ * posts cannot seed or join a merge. Newscast wraps (roundups.ts) are left
+ * out altogether: one programme spans many stories, so it would pull
+ * unrelated events into a card. With no vectors at all the embedding
  * step is a no-op. outletById maps article id -> canonical outlet slug.
  */
 export async function deterministicClusters(
@@ -53,7 +55,7 @@ export async function deterministicClusters(
   log: MergeLogEntry[]
   titled: number
 }> {
-  const ordered = newestFirst(articles)
+  const ordered = newestFirst(articles).filter((a) => !isNewscastWrapHeadline(a.title ?? ''))
   const seeds = preClusterArticles(ordered, {
     threshold: envNumber('PRECLUSTER_THRESHOLD', ENV_DEFAULTS.preclusterThreshold),
     minSize: envInt('PRECLUSTER_MIN_SIZE', ENV_DEFAULTS.preclusterMinSize),

@@ -1,6 +1,6 @@
 /**
- * Deterministic detectors for two kinds of card that crowd a news front page
- * without being news events: shopping roundups and sport. Pure and free of
+ * Deterministic detectors for kinds of card that crowd a news front page
+ * without being one news event: shopping roundups, newscast wraps and sport. Pure and free of
  * Next imports (used by the ingest script and the homepage selection).
  */
 import { matchesTopic } from '@/lib/topics'
@@ -71,6 +71,25 @@ export function isShoppingRoundupStory(headlines: string[]): boolean {
   if (distinct.length === 0) return false
   const hits = distinct.filter(isShoppingRoundupHeadline).length
   return hits / distinct.length >= ROUNDUP_STORY_SHARE
+}
+
+/**
+ * A newscast or bulletin wrap: one item covering a whole programme or several
+ * unrelated stories ("News Wrap: ...", "12/2: CBS Evening News", "Latest news
+ * bulletin | December 2nd", "... and more top headlines"). Its words overlap
+ * many events, so it must not seed or join a news card.
+ */
+export const NEWSCAST_WRAP_PATTERNS: RegExp[] = [
+  /^\s*(\w+\s+)?news wrap\b/i,
+  /^\s*\d{1,2}\/\d{1,2}(\/\d{2,4})?\s*:\s/,
+  /\bnews bulletin\s*[|:-]/i,
+  /\b(evening news|nightly news|world news tonight|newshour)\s*(full (episode|broadcast|show))?\s*$/i,
+  /\bfull (episode|broadcast|show)\b/i,
+  /\band (more )?(other )?top headlines\b/i,
+]
+
+export function isNewscastWrapHeadline(headline: string): boolean {
+  return NEWSCAST_WRAP_PATTERNS.some((re) => re.test(headline))
 }
 
 /** Stored categories that are specific about sport. */
