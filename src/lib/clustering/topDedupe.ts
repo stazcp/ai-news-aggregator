@@ -31,7 +31,7 @@ export const TOP_DEDUPE_MAX_GROUP = 4
 /** The homepage window: a verdict over the same top cards is reused within it. */
 export const TOP_DEDUPE_CACHE_TTL_SECONDS = 48 * 3600
 /** Bumped with the prompt, so verdicts from an older prompt are not reused. */
-export const TOP_DEDUPE_CACHE_PREFIX = 'top-dedupe:v1:'
+export const TOP_DEDUPE_CACHE_PREFIX = 'top-dedupe:v2:'
 const TOP_DEDUPE_ANSWER_TOKENS = 400
 
 export interface DedupeCard {
@@ -77,7 +77,8 @@ export function buildTopDedupePrompt(cards: DedupeCard[]): string {
     .join('\n')
   return `Below are the numbered cards of a news front page, each with its title and a few of its member headlines.
 Find groups of cards that report the SAME single event: the same hearing, testimony, speech, release, announcement, vote, ruling, deal, attack or incident. Reactions to, quotes from and follow-ups of that same event count as the same event.
-Do NOT group cards that only share a topic, a person, a company or a country but report different events (for example, a politician backing a CEO versus that CEO's hearing are different events). When unsure, leave the cards apart.
+One event is often headlined through different actors: a government agency's warning and the companies joining or endorsing that same warning are one announcement, so group those cards.
+Do NOT group cards that only share a topic, a person, a company or a country but report different events (for example, a politician backing a CEO versus that CEO's hearing are different events). A separate decision or statement about the same person, such as an official on their security clearance, a referral to prosecutors or a missed filing deadline, is a different event from the hearing. When unsure, leave the cards apart.
 Most pages have no such group; an empty list is the usual answer.
 Return exactly {"groups":[[3,7]]} with each group listing card numbers, or {"groups":[]} when there are none. A card appears in at most one group.
 
