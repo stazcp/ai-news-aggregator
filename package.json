@@ -19,7 +19,8 @@
     "db:reclaim": "tsx -r tsconfig-paths/register scripts/reclaim-space.ts",
     "db:compact": "tsx -r tsconfig-paths/register scripts/compact-storage.ts",
     "extract:entities": "tsx -r tsconfig-paths/register scripts/extract-entities.ts",
-    "clusters:persist": "tsx -r tsconfig-paths/register scripts/persist-clusters.ts"
+    "clusters:persist": "tsx -r tsconfig-paths/register scripts/persist-clusters.ts",
+    "top-dedupe:dry-run": "tsx -r tsconfig-paths/register scripts/top-dedupe-dry-run.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.1.0",

@@ -4,8 +4,9 @@ name: Ingest Evidence
 # deterministic by default — CLUSTERS_USE_LLM opt-in only — and summaries are
 # hard-capped at SUMMARY_MAX_PER_RUN (default 60) + 7 digest Groq calls/run, with
 # only missing or stale homepage summaries regenerated; plus up to 14 merge-judge
-# calls (MERGE_JUDGE_MAX_CALLS) and 3 story-classifier calls (STORY_CLASSIFY_MAX_CALLS)
-# on the fast model, at most 84 Groq calls/run at the defaults), and the evidence
+# calls (MERGE_JUDGE_MAX_CALLS), 3 story-classifier calls (STORY_CLASSIFY_MAX_CALLS)
+# and 1 top-card dedupe call (TOP_DEDUPE_MAX_CALLS) on the fast model, at most
+# 85 Groq calls/run at the defaults), and the evidence
 # archive should accumulate even while the consumer site is offline.
 on:
   schedule:
@@ -78,3 +79,5 @@ jobs:
           # (60 summaries per run; fail below 80% homepage coverage).
           SUMMARY_MAX_PER_RUN: ${{ vars.SUMMARY_MAX_PER_RUN }}
           SUMMARY_MIN_COVERAGE: ${{ vars.SUMMARY_MIN_COVERAGE }}
+          # Same-event dedupe of the top 20 cards: calls per run (default 1; 0 disables).
+          TOP_DEDUPE_MAX_CALLS: ${{ vars.TOP_DEDUPE_MAX_CALLS }}

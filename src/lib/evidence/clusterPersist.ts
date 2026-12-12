@@ -476,3 +476,36 @@ export async function persistClusters(
   }
   return result
 }
+
+/**
+ * Folds whole stories into a winner, for folds decided outside the
+ * clustering (the top-card same-event dedupe, src/lib/evidence/topDedupe):
+ * EVERY member of each loser is COPIED into its winner, ON CONFLICT DO
+ * NOTHING, in one statement. The same additive shape as persistClusters'
+ * folds: nothing is deleted or rewritten, the loser keeps its row, members
+ * and summary, and stops being shown because it now sits wholly inside the
+ * winner (storyRanking containment). Idempotent; a rerun adds nothing.
+ * Returns the rows added, so a fold can be undone by deleting exactly those.
+ */
+export async function foldWholeStories(
+  sql: ReturnType<typeof getSql>,
+  folds: StoryFold[],
+  retryDelayMs = 1000
+): Promise<{ winnerId: string; articleId: string }[]> {
+  const pairs = folds.filter((f) => f.winnerId && f.loserId && f.winnerId !== f.loserId)
+  if (pairs.length === 0) return []
+  const winners = pairs.map((f) => f.winnerId)
+  const losers = pairs.map((f) => f.loserId)
+  const added = await withRetry(
+    () => sql`
+      INSERT INTO cluster_articles (cluster_id, article_id)
+      SELECT DISTINCT x.w, ca.article_id
+      FROM unnest(${winners}::text[], ${losers}::text[]) AS x(w, l)
+      JOIN cluster_articles ca ON ca.cluster_id = x.l
+      ON CONFLICT (cluster_id, article_id) DO NOTHING
+      RETURNING cluster_id, article_id
+    `,
+    retryDelayMs
+  )
+  return added.map((r) => ({ winnerId: r.cluster_id as string, articleId: r.article_id as string }))
+}

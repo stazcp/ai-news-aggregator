@@ -12,6 +12,8 @@ import {
 } from '@/lib/clustering/mergeJudge'
 import { CLASSIFY_MAX_CALLS_ENV, DEFAULT_CLASSIFY_MAX_CALLS } from '@/lib/clustering/storyClassifier'
 import { classifyHomepageStories } from '@/lib/evidence/storyClassification'
+import { DEFAULT_TOP_DEDUPE_MAX_CALLS, TOP_DEDUPE_MAX_CALLS_ENV } from '@/lib/clustering/topDedupe'
+import { dedupeHomepageTop, topDedupeSummary } from '@/lib/evidence/topDedupe'
 import { loadArticleVectors } from '@/lib/evidence/articleVectors'
 import { fastJsonBatchCall } from '@/lib/ai/groq'
 import { readSummary, sweepExpired, writeSummary } from '@/lib/cache/pgStore'
@@ -247,6 +249,22 @@ async function main() {
   } catch (error) {
     classifyNote = ` Classify: failed (${oneLine(error)}).`
   }
+  // Fold top cards that report the same event (one call at most), after
+  // classification has settled the page order and before the summary pass,
+  // so summaries cover the page readers will see. Never fails the run.
+  let dedupeNote = ''
+  try {
+    const d = await dedupeHomepageTop(sql, {
+      call: llmTransportDown ? null : llmCall,
+      cache: { get: readSummary, set: writeSummary },
+      maxCalls: envCeiling(TOP_DEDUPE_MAX_CALLS_ENV, DEFAULT_TOP_DEDUPE_MAX_CALLS),
+    })
+    dedupeNote = ` ${topDedupeSummary(d)}`
+    console.log(topDedupeSummary(d))
+  } catch (error) {
+    dedupeNote = ` Top dedupe: failed (${oneLine(error)}).`
+    console.warn(`⚠️ top dedupe failed: ${oneLine(error)}`)
+  }
   const js = judge.stats
   const judgeNote =
     ` Judge: ${js.calls} calls, ${js.cached} cached, ${js.confirmed} yes / ${js.rejected} no, ` +
@@ -276,7 +294,7 @@ async function main() {
       `${persisted.membersAdded} members added, ${persisted.storiesFolded} older stories folded ` +
       `(+${persisted.membersFolded} members); ` +
       `${summaries.summariesGenerated} summaries + ${summaries.digestsGenerated} digests ` +
-      `generated (${summaries.groqCalls} Groq calls).${judgeNote}${classifyNote}${vectorNote}`
+      `generated (${summaries.groqCalls} Groq calls).${judgeNote}${classifyNote}${dedupeNote}${vectorNote}`
   )
 
   // Delete expired summary_cache rows (judge verdicts expire after 72h, and

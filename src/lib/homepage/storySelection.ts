@@ -121,7 +121,13 @@ export async function fetchHomepageClusterRows(
   sql: Sql,
   clusterAnchor: string
 ): Promise<HomepageClusterRow[]> {
-  const rows = (await sql`
+  const rows = await fetchCandidateRows(sql, clusterAnchor)
+  return selectFromCandidates(rows, new Date(clusterAnchor).getTime())
+}
+
+/** The window's stories with their member rows, unranked (selectFromCandidates ranks them). */
+export async function fetchCandidateRows(sql: Sql, clusterAnchor: string): Promise<CandidateRow[]> {
+  return (await sql`
     WITH cand AS (
       SELECT id FROM story_clusters
       WHERE last_seen_at > ${clusterAnchor}::timestamptz - interval '1 hour' * ${STORY_WINDOW_HOURS}
@@ -147,7 +153,6 @@ export async function fetchHomepageClusterRows(
     FROM story_clusters
     JOIN m ON m.cluster_id = story_clusters.id
   `) as CandidateRow[]
-  return selectFromCandidates(rows, new Date(clusterAnchor).getTime())
 }
 
 /**
@@ -155,14 +160,19 @@ export async function fetchHomepageClusterRows(
  * the newest story exactly as getHomepageDataFromDb anchors it.
  */
 export async function fetchHomepageSelection(sql: Sql): Promise<HomepageClusterRow[]> {
+  const anchor = await fetchHomepageAnchor(sql)
+  return anchor ? fetchHomepageClusterRows(sql, anchor) : []
+}
+
+/** The homepage's window anchor (the newest story's last_seen_at, ISO), or null when none. */
+export async function fetchHomepageAnchor(sql: Sql): Promise<string | null> {
   const anchorRows = (await sql`
     SELECT max(last_seen_at) AS last_updated FROM story_clusters
   `) as { last_updated: string | Date | null }[]
   const lastUpdated = anchorRows[0]?.last_updated
-  if (!lastUpdated) return []
+  if (!lastUpdated) return null
   const anchor = new Date(lastUpdated)
-  if (isNaN(anchor.getTime())) return []
-  return fetchHomepageClusterRows(sql, anchor.toISOString())
+  return isNaN(anchor.getTime()) ? null : anchor.toISOString()
 }
 
 /** Ids of the stories the homepage will show next, in homepage rank order. */
