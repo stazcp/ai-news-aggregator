@@ -1,6 +1,6 @@
 # temporary — remove before the PR
 # Dry run of the top-card same-event dedupe against production: SELECT-only
-# (each query in a READ ONLY transaction), one Groq call, no writes.
+# (each query in a READ ONLY transaction), one Groq call, no writes. Run 2.
 name: Test top dedupe (temporary)
 
 on:
