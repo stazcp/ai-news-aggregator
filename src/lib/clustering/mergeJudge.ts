@@ -1,5 +1,10 @@
 import { createHash } from 'crypto'
-import { isGroqAuthError, isGroqRateLimitError, describeGroqError } from '@/lib/ai/groqErrors'
+import {
+  describeGroqError,
+  isGroqAuthError,
+  isGroqRateLimitError,
+  isGroqTransportFailure,
+} from '@/lib/ai/groqErrors'
 
 /**
  * LLM confirmation of embedding-proposed merges. The embedding merge proposes
@@ -12,8 +17,9 @@ import { isGroqAuthError, isGroqRateLimitError, describeGroqError } from '@/lib/
  * maxCalls (DEFAULT_JUDGE_MAX_CALLS, env JUDGE_MAX_CALLS_ENV) calls per run,
  * and every verdict cached for JUDGE_CACHE_TTL_SECONDS under a hash of the
  * two clusters' judged headlines (the same pairs recur every run). A pair
- * the judge could not decide (no key, ceiling reached, call failed) comes
- * back undefined, and the caller applies its deterministic fallback rule.
+ * the judge could not decide (no key, ceiling reached, call failed, or a
+ * reply that left it unanswered) comes back undefined, and the caller
+ * applies its deterministic fallback rule.
  */
 
 export const JUDGE_PAIRS_PER_CALL = 20
@@ -56,8 +62,10 @@ export interface JudgeStats {
   rejected: number
   /** Pairs left undecided (no key, ceiling, failure): the fallback rule decides. */
   fallback: number
+  /** Pairs a reply did not answer (null, garbled or truncated): the fallback rule decides. */
+  unanswered: number
   failures: number
-  /** Set when the judge stopped calling for the rest of the run (auth / rate limit). */
+  /** Set when the judge stopped calling for the rest of the run (auth / rate limit / transport). */
   stopped?: string
 }
 
@@ -87,9 +95,9 @@ ${body}`
 }
 
 /**
- * The verdict for each of `n` pairs. Only a literal `true` counts as yes; a
- * missing, malformed or unparseable answer is no (`false`). `answered`
- * marks the pairs the reply actually decided, so only those are cached.
+ * The verdict for each of `n` pairs. `answered` marks the pairs the reply
+ * actually decided; `same` is meaningful only for those (an unanswered pair
+ * reads `false` here, and the judge hands it to the fallback rule instead).
  */
 export function parseJudgeReply(
   text: string | null | undefined,
@@ -125,6 +133,7 @@ export class MergeJudge {
     confirmed: 0,
     rejected: 0,
     fallback: 0,
+    unanswered: 0,
     failures: 0,
   }
   private readonly call: JsonBatchCall | null
@@ -170,18 +179,25 @@ export class MergeJudge {
       } catch (error) {
         this.stats.failures++
         this.stats.fallback += batch.length
-        if (isGroqAuthError(error) || isGroqRateLimitError(error)) {
-          this.stats.stopped = isGroqAuthError(error) ? 'auth' : 'rate limit'
-        }
+        if (isGroqAuthError(error)) this.stats.stopped = 'auth'
+        else if (isGroqRateLimitError(error)) this.stats.stopped = 'rate limit'
+        // A timeout / 5xx / connection error: a hanging Groq would cost the
+        // SDK timeout on every remaining batch, so stop for the run.
+        else if (isGroqTransportFailure(error)) this.stats.stopped = 'transport'
         console.warn('⚠️ merge judge call failed; fallback rule decides:', describeGroqError(error))
         continue
       }
       const { same, answered } = parseJudgeReply(reply, batch.length)
       for (let k = 0; k < batch.length; k++) {
         const i = batch[k]
+        if (!answered[k]) {
+          // Not a rejection: leave it undefined so the fallback rule decides
+          this.stats.unanswered++
+          continue
+        }
         out[i] = same[k]
         this.count(same[k])
-        if (answered[k]) await this.cacheSet(keys[i], same[k] ? 'yes' : 'no')
+        await this.cacheSet(keys[i], same[k] ? 'yes' : 'no')
       }
     }
     return out

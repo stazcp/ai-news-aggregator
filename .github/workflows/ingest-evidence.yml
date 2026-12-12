@@ -3,8 +3,10 @@ name: Ingest Evidence
 # Independent of PROJECT_PAUSED: LLM spend is strictly bounded (clustering is
 # deterministic by default — CLUSTERS_USE_LLM opt-in only — and summaries are
 # hard-capped at SUMMARY_MAX_PER_RUN (default 60) + 7 digest Groq calls/run, with
-# only missing or stale homepage summaries regenerated), and the evidence archive
-# should accumulate even while the consumer site is offline.
+# only missing or stale homepage summaries regenerated; plus up to 14 merge-judge
+# calls (MERGE_JUDGE_MAX_CALLS) and 3 story-classifier calls (STORY_CLASSIFY_MAX_CALLS)
+# on the fast model, at most 84 Groq calls/run at the defaults), and the evidence
+# archive should accumulate even while the consumer site is offline.
 on:
   schedule:
     - cron: '0 */6 * * *' # every 6 hours

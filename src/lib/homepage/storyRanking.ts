@@ -261,12 +261,18 @@ export function capSportsInTop<T extends { sports: boolean }>(stories: T[]): T[]
   return [...top, ...stories.filter((_, i) => !placed.has(i))]
 }
 
-/** Rank, containment, outlet floor and limit, then the sports cap. */
+/**
+ * Rank, then drop stories below PAGE_FALLBACK_MIN_OUTLETS (they never reach
+ * the page, so they must not hide or take the slot of a card that can),
+ * containment, outlet floor and limit, then the sports cap.
+ */
 export function selectShownStories<T extends RankInput>(
   stories: T[],
   anchorMs: number,
   limit: number
 ): Ranked<T>[] {
-  const ranked = rankStories(stories, anchorMs)
-  return capSportsInTop(applyOutletFloor(dropContainedStories(ranked), limit))
+  const eligible = rankStories(stories, anchorMs).filter(
+    (s) => s.outletCount >= PAGE_FALLBACK_MIN_OUTLETS
+  )
+  return capSportsInTop(applyOutletFloor(dropContainedStories(eligible), limit))
 }

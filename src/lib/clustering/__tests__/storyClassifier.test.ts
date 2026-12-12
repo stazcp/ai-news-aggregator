@@ -53,4 +53,14 @@ describe('storyClassifier', () => {
     expect(results.size).toBe(0)
     expect(stats).toMatchObject({ failures: 1, skipped: 1, stopped: 'auth' })
   })
+
+  it('stops calling after a transport failure (timeout / 5xx / connection)', async () => {
+    const call = jest.fn(async () => {
+      throw Object.assign(new Error('service unavailable'), { status: 503 })
+    })
+    const stories = Array.from({ length: 100 }, (_, i) => ({ id: `st-${i}`, headlines: [`H ${i}`] }))
+    const { stats } = await classifyStories(stories, { call, maxCalls: 3 })
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(stats).toMatchObject({ failures: 1, skipped: 100, stopped: 'transport' })
+  })
 })

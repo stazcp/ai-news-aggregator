@@ -121,11 +121,37 @@ describe('MergeJudge', () => {
     expect(judge.stats).toMatchObject({ calls: 1, cached: 1 })
   })
 
-  it('does not cache a pair the reply left unanswered', async () => {
+  it('leaves a pair the reply left unanswered to the fallback rule, uncached and not rejected', async () => {
     const cache = memoryCache()
     const judge = new MergeJudge({ call: async () => JSON.stringify({ answers: [] }), cache })
-    expect(await judge.decide([pair(1)])).toEqual([false])
+    expect(await judge.decide([pair(1)])).toEqual([undefined])
     expect(cache.store.size).toBe(0)
+    expect(judge.stats).toMatchObject({ unanswered: 1, rejected: 0, confirmed: 0 })
+  })
+
+  it('treats a null, garbled or truncated reply as unanswered, not as a rejection', async () => {
+    for (const text of [null, '{"answers":[{"pair":1,"same":tr', 'not json']) {
+      const judge = new MergeJudge({ call: async () => text })
+      expect(await judge.decide([pair(1), pair(2)])).toEqual([undefined, undefined])
+      expect(judge.stats).toMatchObject({ unanswered: 2, rejected: 0 })
+    }
+    // A partial reply decides only the pairs it answered
+    const judge = new MergeJudge({ call: async () => JSON.stringify({ answers: [{ pair: 2, same: false }] }) })
+    expect(await judge.decide([pair(1), pair(2)])).toEqual([undefined, false])
+    expect(judge.stats).toMatchObject({ unanswered: 1, rejected: 1 })
+  })
+
+  it('stops calling for the run after a transport failure (timeout, 5xx, connection)', async () => {
+    for (const error of [new Error('Request timed out.'), Object.assign(new Error('bad gateway'), { status: 502 })]) {
+      const call = jest.fn(async () => {
+        throw error
+      })
+      const judge = new MergeJudge({ call })
+      const verdicts = await judge.decide(Array.from({ length: 45 }, (_, i) => pair(i)))
+      expect(call).toHaveBeenCalledTimes(1)
+      expect(verdicts.every((v) => v === undefined)).toBe(true)
+      expect(judge.stats).toMatchObject({ failures: 1, fallback: 45, stopped: 'transport' })
+    }
   })
 
   it('falls back on a failed call and stops calling after an auth or rate-limit error', async () => {

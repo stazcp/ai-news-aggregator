@@ -14,7 +14,7 @@ import { CLASSIFY_MAX_CALLS_ENV, DEFAULT_CLASSIFY_MAX_CALLS } from '@/lib/cluste
 import { classifyHomepageStories } from '@/lib/evidence/storyClassification'
 import { loadArticleVectors } from '@/lib/evidence/articleVectors'
 import { fastJsonBatchCall } from '@/lib/ai/groq'
-import { readSummary, writeSummary } from '@/lib/cache/pgStore'
+import { readSummary, sweepExpired, writeSummary } from '@/lib/cache/pgStore'
 import { envBool, envCeiling } from '@/lib/config/env'
 import { persistClusters } from '@/lib/evidence/clusterPersist'
 import { getSql } from '@/lib/evidence/db'
@@ -25,7 +25,7 @@ import {
   readCoverageWithRetry,
   type SummaryRunResult,
 } from '@/lib/evidence/storySummaries'
-import { groqAuthFailureReason } from '@/lib/ai/groqErrors'
+import { groqAuthFailureReason, isGroqTransportFailure } from '@/lib/ai/groqErrors'
 import { toClusterArticle, type ClusterArticleRow } from '@/lib/evidence/clusterInput'
 
 // Runs the in-memory clustering engine over the evidence DB's recent articles
@@ -165,12 +165,22 @@ async function main() {
   let clusters: StoryCluster[]
   let vectors = new Map<string, Float32Array>()
   let vectorNote = ''
-  // The judge and classifier call Groq only with a key it has not refused;
-  // any failure falls back to the deterministic rules and never fails the run.
-  const llmCall: JsonBatchCall | null =
-    keyIsMissing() || (!preflight.ok && preflight.reason === 'auth')
-      ? null
-      : (system, user, tokens) => fastJsonBatchCall('ingestJsonBatch', system, user, tokens)
+  // The judge and classifier call Groq only when the preflight reached it
+  // with an accepted key; any failure falls back to the deterministic rules
+  // and never fails the run. The first transport failure (timeout, 5xx,
+  // connection) ends LLM calls for the run: the judge stops itself, and the
+  // classifier is then given no call, so a hanging Groq costs one timeout.
+  let llmTransportDown = false
+  const llmCall: JsonBatchCall | null = !preflight.ok
+    ? null
+    : async (system, user, tokens) => {
+        try {
+          return await fastJsonBatchCall('ingestJsonBatch', system, user, tokens)
+        } catch (error) {
+          if (isGroqTransportFailure(error)) llmTransportDown = true
+          throw error
+        }
+      }
   const judge = new MergeJudge({
     call: llmCall,
     cache: { get: readSummary, set: writeSummary },
@@ -184,7 +194,7 @@ async function main() {
   } else {
     if (!groqOk && preflight.reason === 'unreachable') {
       console.warn(
-        '⚠️ Groq preflight unreachable after retries — deterministic clustering; ' +
+        '⚠️ Groq preflight unreachable after retries — deterministic clustering, no judge or classifier; ' +
           'summaries will still be attempted.'
       )
     }
@@ -227,7 +237,7 @@ async function main() {
   try {
     const c = await classifyHomepageStories(sql, {
       newStoryIds: persisted.createdIds,
-      call: llmCall,
+      call: llmTransportDown ? null : llmCall,
       maxCalls: envCeiling(CLASSIFY_MAX_CALLS_ENV, DEFAULT_CLASSIFY_MAX_CALLS),
     })
     classifyNote = c.skippedReason
@@ -239,7 +249,8 @@ async function main() {
   }
   const js = judge.stats
   const judgeNote =
-    ` Judge: ${js.calls} calls, ${js.cached} cached, ${js.fallback} to fallback` +
+    ` Judge: ${js.calls} calls, ${js.cached} cached, ${js.confirmed} yes / ${js.rejected} no, ` +
+    `${js.unanswered} unanswered, ${js.fallback} to fallback` +
     `${js.failures ? `, ${js.failures} failed` : ''}${js.stopped ? ` (stopped: ${js.stopped})` : ''}.`
   // Summaries run unless the key is missing or was rejected (401). A preflight
   // that stayed unreachable, or a 403 (possibly a network block), still tries:
@@ -267,6 +278,10 @@ async function main() {
       `${summaries.summariesGenerated} summaries + ${summaries.digestsGenerated} digests ` +
       `generated (${summaries.groqCalls} Groq calls).${judgeNote}${classifyNote}${vectorNote}`
   )
+
+  // Delete expired summary_cache rows (judge verdicts expire after 72h, and
+  // the web-request sweep may never run). Bounded, and never throws.
+  await sweepExpired()
 
   // Clusters are persisted either way (the archive keeps accumulating); only
   // then does a rejected key, a missing key in CI, or low homepage coverage

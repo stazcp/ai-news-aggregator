@@ -14,6 +14,7 @@ import {
   normalizeHeadline,
   rankStats,
   rankStories,
+  selectShownStories,
   type RankInput,
   type StoryMember,
 } from '../storyRanking'
@@ -192,6 +193,22 @@ describe('page floor and sports cap', () => {
       ...Array.from({ length: 7 }, (_, i) => `st-${23 + i}`),
     ])
     expect(capped).toHaveLength(30)
+  })
+})
+
+describe('selectShownStories', () => {
+  it('drops stories below the outlet floor before containment, so they cannot hide or replace a card', () => {
+    const fragment = story('st-fragment', [m('ap', 1), m('reuters', 1)])
+    // One outlet, but its member ids hold the whole fragment
+    const lone = (id: string, h: number) => {
+      const own = [m('cnn', h), m('cnn', h + 1), m('cnn', h + 2)]
+      return story(id, own, { memberIds: [...fragment.memberIds, ...own.map((x) => x.id)] })
+    }
+    // Ranked above (would hide the fragment) and below (would take its slot)
+    for (const rows of [[lone('st-lone', 0), fragment], [fragment, lone('st-lone', 20)]]) {
+      const shown = selectShownStories(rows, ANCHOR, 10)
+      expect(ids(shown)).toEqual(['st-fragment'])
+    }
   })
 })
 

@@ -1,5 +1,10 @@
 import { TOPIC_KEYWORDS } from '@/lib/topics'
-import { describeGroqError, isGroqAuthError, isGroqRateLimitError } from '@/lib/ai/groqErrors'
+import {
+  describeGroqError,
+  isGroqAuthError,
+  isGroqRateLimitError,
+  isGroqTransportFailure,
+} from '@/lib/ai/groqErrors'
 import type { JsonBatchCall } from './mergeJudge'
 
 /**
@@ -120,9 +125,10 @@ export async function classifyStories(
     } catch (error) {
       stats.failures++
       stats.skipped += batch.length
-      if (isGroqAuthError(error) || isGroqRateLimitError(error)) {
-        stats.stopped = isGroqAuthError(error) ? 'auth' : 'rate limit'
-      }
+      if (isGroqAuthError(error)) stats.stopped = 'auth'
+      else if (isGroqRateLimitError(error)) stats.stopped = 'rate limit'
+      // Timeout / 5xx / connection error: stop rather than wait out every batch
+      else if (isGroqTransportFailure(error)) stats.stopped = 'transport'
       console.warn('⚠️ story classification call failed; stories stay unclassified:', describeGroqError(error))
     }
   }
