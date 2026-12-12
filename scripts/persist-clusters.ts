@@ -1,10 +1,21 @@
 import './load-env'
-import { Article, StoryCluster } from '@/types'
+import type { StoryCluster } from '@/types'
 import { getStoryClusters } from '@/lib/clustering/clusterService'
-import { computeSeverity, scoreCluster } from '@/lib/clustering/severity'
-import { dropSingleSourceClusters, outletFromSource } from '@/lib/clustering/sourceDiversity'
-import { mergeClustersByTitle, preClusterArticles } from '@/lib/clustering/textCluster'
-import { ENV_DEFAULTS, envBool, envInt, envNumber } from '@/lib/config/env'
+import { outletFromSource } from '@/lib/clustering/sourceDiversity'
+import { deterministicClusters } from '@/lib/clustering/deterministicClusters'
+import type { MergeLogEntry } from '@/lib/clustering/embeddingMerge'
+import {
+  DEFAULT_JUDGE_MAX_CALLS,
+  JUDGE_MAX_CALLS_ENV,
+  MergeJudge,
+  type JsonBatchCall,
+} from '@/lib/clustering/mergeJudge'
+import { CLASSIFY_MAX_CALLS_ENV, DEFAULT_CLASSIFY_MAX_CALLS } from '@/lib/clustering/storyClassifier'
+import { classifyHomepageStories } from '@/lib/evidence/storyClassification'
+import { loadArticleVectors } from '@/lib/evidence/articleVectors'
+import { fastJsonBatchCall } from '@/lib/ai/groq'
+import { readSummary, sweepExpired, writeSummary } from '@/lib/cache/pgStore'
+import { envBool, envCeiling } from '@/lib/config/env'
 import { persistClusters } from '@/lib/evidence/clusterPersist'
 import { getSql } from '@/lib/evidence/db'
 import {
@@ -14,7 +25,7 @@ import {
   readCoverageWithRetry,
   type SummaryRunResult,
 } from '@/lib/evidence/storySummaries'
-import { groqAuthFailureReason } from '@/lib/ai/groqErrors'
+import { groqAuthFailureReason, isGroqTransportFailure } from '@/lib/ai/groqErrors'
 import { toClusterArticle, type ClusterArticleRow } from '@/lib/evidence/clusterInput'
 
 // Runs the in-memory clustering engine over the evidence DB's recent articles
@@ -25,7 +36,18 @@ import { toClusterArticle, type ClusterArticleRow } from '@/lib/evidence/cluster
 process.env.CLUSTER_SUMMARIZE_TOP_N ??= '0'
 
 const WINDOW_HOURS = 48
-const ARTICLE_LIMIT = 2000 // matches the feed pipeline's NEWS_GLOBAL_LIMIT scale
+// Safety cap, not the window: 48h held 4,036-4,357 articles in Nov 2026, and
+// the old cap of 2000 silently cut clustering to the newest ~25h. Measured
+// offline on 4,357 articles: TF-IDF seeding ~26s (it grows roughly with
+// articles x seeds), embedding merge <1s, ~300MB RSS.
+const ARTICLE_LIMIT = 8000 // the 48h count peaked at 6,023 (Nov 2026); a run at the cap warns
+// The opt-in LLM engine makes per-seed Groq calls; it keeps its old window.
+const LLM_ARTICLE_LIMIT = 2000
+// TF-IDF reads title + body; the embedding saw title + about 1,100 body
+// chars (chunk 0) and the summary pass reads its own 700. A 2,000-char body
+// prefix keeps the lead and the key paragraphs TF-IDF matches on without
+// moving megabytes of full bodies (p90 6.7k chars) per run.
+const CLUSTER_BODY_CHARS = 2000
 
 type GroqPreflight =
   | { ok: true }
@@ -101,54 +123,37 @@ function failRun(reason: string): never {
   process.exit(1)
 }
 
-// Degraded mode when the LLM tier is unavailable: the engine's own
-// deterministic stages (TF-IDF seeds + title merge + category severity/score),
-// so the evidence archive keeps accumulating stories through Groq outages.
-// outletById maps article id -> canonical outlet slug (articles.source).
-function deterministicClusters(
-  articles: Article[],
-  outletById: Map<string, string | undefined>
-): StoryCluster[] {
-  const seeds = preClusterArticles(articles, {
-    threshold: envNumber('PRECLUSTER_THRESHOLD', ENV_DEFAULTS.preclusterThreshold),
-    minSize: envInt('PRECLUSTER_MIN_SIZE', ENV_DEFAULTS.preclusterMinSize),
-    maxGroup: envInt('PRECLUSTER_MAX_GROUP', ENV_DEFAULTS.preclusterMaxGroup),
-  })
-  const diverse = dropSingleSourceClusters(seeds, (id) => outletById.get(id))
-  const merged = mergeClustersByTitle(diverse, {
-    threshold: envNumber('CLUSTER_TITLE_MERGE', ENV_DEFAULTS.clusterTitleMerge),
-  })
-  const articleById = new Map(articles.map((a) => [a.id, a]))
-  return merged
-    .map((cluster) => {
-      const members = cluster.articleIds
-        .map((id) => articleById.get(id))
-        .filter(Boolean) as Article[]
-      const { ambiguous: _drop, ...severity } = computeSeverity({ ...cluster, articles: members })
-      const withMeta: StoryCluster = { ...cluster, articles: members, severity }
-      const imageUrls = [
-        ...new Set(
-          members.map((a) => a.urlToImage).filter((u) => u && !u.includes('placehold.co'))
-        ),
-      ].slice(0, 4)
-      return { ...withMeta, imageUrls, score: scoreCluster(withMeta) }
-    })
-    .filter((c) => (c.articles?.length || 0) >= 2)
-    .sort((a, b) => (b.score || 0) - (a.score || 0))
+/** One line per merge, attachment and new cluster, with member ids, so a wrong merge can be undone. */
+function logMerges(log: MergeLogEntry[]) {
+  for (const entry of log) {
+    const ids = entry.ids.map((list) => list.join(',')).join(' + ')
+    const why =
+      entry.kind === 'merge'
+        ? ` cos=${entry.cosine}${entry.evidence ? ` evidence=${entry.evidence.join('|')}` : ''}`
+        : ''
+    console.log(`${entry.kind}${why} "${entry.title.slice(0, 80)}": ${ids}`)
+  }
 }
 
 async function main() {
   const started = Date.now()
   const sql = getSql()
   const rows = (await sql`
-    SELECT id, title, body, url, category, published_at, source, raw_json
+    SELECT id, title, left(body, ${CLUSTER_BODY_CHARS}) AS body, url, category, published_at,
+           source, raw_json
     FROM articles
     WHERE published_at > now() - make_interval(hours => ${WINDOW_HOURS})
-    ORDER BY published_at DESC
+    ORDER BY published_at DESC, id
     LIMIT ${ARTICLE_LIMIT}
   `) as unknown as ClusterArticleRow[]
   const articles = rows.map(toClusterArticle)
   console.log(`loaded ${articles.length} articles from the last ${WINDOW_HOURS}h, clustering…`)
+  if (rows.length >= ARTICLE_LIMIT) {
+    console.log(
+      `::warning title=persist-clusters::Article cap ${ARTICLE_LIMIT} reached; clustering covers ` +
+        `less than the last ${WINDOW_HOURS}h`
+    )
+  }
 
   const preflight = await groqPreflight()
   const groqOk = preflight.ok
@@ -158,26 +163,95 @@ async function main() {
   // deliberate opt-in, never an ambient cost.
   const useLlmEngine = envBool('CLUSTERS_USE_LLM', false) && groqOk
   let clusters: StoryCluster[]
+  let vectors = new Map<string, Float32Array>()
+  let vectorNote = ''
+  // The judge and classifier call Groq only when the preflight reached it
+  // with an accepted key; any failure falls back to the deterministic rules
+  // and never fails the run. The first transport failure (timeout, 5xx,
+  // connection) ends LLM calls for the run: the judge stops itself, and the
+  // classifier is then given no call, so a hanging Groq costs one timeout.
+  let llmTransportDown = false
+  const llmCall: JsonBatchCall | null = !preflight.ok
+    ? null
+    : async (system, user, tokens) => {
+        try {
+          return await fastJsonBatchCall('ingestJsonBatch', system, user, tokens)
+        } catch (error) {
+          if (isGroqTransportFailure(error)) llmTransportDown = true
+          throw error
+        }
+      }
+  const judge = new MergeJudge({
+    call: llmCall,
+    cache: { get: readSummary, set: writeSummary },
+    maxCalls: envCeiling(JUDGE_MAX_CALLS_ENV, DEFAULT_JUDGE_MAX_CALLS),
+  })
   if (useLlmEngine) {
-    const engine = await getStoryClusters(articles)
-    if (engine.rateLimited) {
-      console.warn('⚠️ Clustering was rate limited; nothing to persist this run.')
-      return
-    }
+    const engine = await getStoryClusters(articles.slice(0, LLM_ARTICLE_LIMIT))
+    // Nothing persisted is a failed run, not a green one
+    if (engine.rateLimited) failRun('clustering was rate limited; nothing persisted this run')
     clusters = engine.clusters
   } else {
     if (!groqOk && preflight.reason === 'unreachable') {
       console.warn(
-        '⚠️ Groq preflight unreachable after retries — deterministic clustering; ' +
+        '⚠️ Groq preflight unreachable after retries — deterministic clustering, no judge or classifier; ' +
           'summaries will still be attempted.'
       )
     }
     const outletById = new Map(rows.map((r) => [r.id, outletFromSource(r.source)]))
-    clusters = deterministicClusters(articles, outletById)
+    try {
+      vectors = await loadArticleVectors(
+        sql,
+        rows.map((r) => r.id)
+      )
+    } catch (error) {
+      // Without vectors the run is today's TF-IDF clustering, not a failure;
+      // but it must be visible on the workflow run, not only in the log.
+      vectorNote = ' Embedding merge SKIPPED: article vectors could not be loaded.'
+      console.log(
+        `::warning title=persist-clusters::Article vectors could not be loaded; ` +
+          `clustered without the embedding merge (${oneLine(error)})`
+      )
+    }
+    const result = await deterministicClusters(articles, outletById, vectors, { judge })
+    const st = result.stats
+    console.log(
+      `embedding merge: ${result.titled} clusters -> ${result.clusters.length} kept ` +
+        `(${st.merges} merges, ${st.attached} attached, ${st.seeded} new; ` +
+        `${st.candidates} candidates: ${st.auto} auto, judge ${st.judgeConfirmed} yes / ` +
+        `${st.judgeRejected} no, fallback ${st.fallbackAccepted} yes / ${st.fallbackRejected} no; ` +
+        `${vectors.size} of ${articles.length} articles have a vector)`
+    )
+    logMerges(result.log)
+    clusters = result.clusters
   }
   console.log(`clustered into ${clusters.length} stories, persisting…`)
 
-  const persisted = await persistClusters(clusters, articles)
+  const persisted = await persistClusters(clusters, articles, {
+    vectorOf: (id) => vectors.get(id),
+  })
+
+  // Classify the homepage's unclassified stories before the summary pass, so
+  // summaries follow the final page order. Never fails the run.
+  let classifyNote = ''
+  try {
+    const c = await classifyHomepageStories(sql, {
+      newStoryIds: persisted.createdIds,
+      call: llmTransportDown ? null : llmCall,
+      maxCalls: envCeiling(CLASSIFY_MAX_CALLS_ENV, DEFAULT_CLASSIFY_MAX_CALLS),
+    })
+    classifyNote = c.skippedReason
+      ? ` Classify: skipped (${c.skippedReason}).`
+      : ` Classify: ${c.calls} calls, ${c.classified} classified, ${c.skipped} left` +
+        `${c.failures ? `, ${c.failures} failed` : ''}.`
+  } catch (error) {
+    classifyNote = ` Classify: failed (${oneLine(error)}).`
+  }
+  const js = judge.stats
+  const judgeNote =
+    ` Judge: ${js.calls} calls, ${js.cached} cached, ${js.confirmed} yes / ${js.rejected} no, ` +
+    `${js.unanswered} unanswered, ${js.fallback} to fallback` +
+    `${js.failures ? `, ${js.failures} failed` : ''}${js.stopped ? ` (stopped: ${js.stopped})` : ''}.`
   // Summaries run unless the key is missing or was rejected (401). A preflight
   // that stayed unreachable, or a 403 (possibly a network block), still tries:
   // the coverage verdict below decides whether the run failed.
@@ -199,10 +273,15 @@ async function main() {
   console.log(
     `done in ${seconds}s — stories: ${persisted.storiesCreated} created, ` +
       `${persisted.storiesUpdated} updated (${persisted.clustersSkipped} clusters skipped), ` +
-      `${persisted.membersAdded} members added; ` +
+      `${persisted.membersAdded} members added, ${persisted.storiesFolded} older stories folded ` +
+      `(+${persisted.membersFolded} members); ` +
       `${summaries.summariesGenerated} summaries + ${summaries.digestsGenerated} digests ` +
-      `generated (${summaries.groqCalls} Groq calls)`
+      `generated (${summaries.groqCalls} Groq calls).${judgeNote}${classifyNote}${vectorNote}`
   )
+
+  // Delete expired summary_cache rows (judge verdicts expire after 72h, and
+  // the web-request sweep may never run). Bounded, and never throws.
+  await sweepExpired()
 
   // Clusters are persisted either way (the archive keeps accumulating); only
   // then does a rejected key, a missing key in CI, or low homepage coverage

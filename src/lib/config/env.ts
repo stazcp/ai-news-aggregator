@@ -114,3 +114,18 @@ export function envBool(name: string, fallback: boolean): boolean {
   if (['0', 'false', 'no', 'off'].includes(normalized)) return false
   return fallback
 }
+
+/**
+ * A per-run call ceiling from the environment, parsed strictly like
+ * SUMMARY_MAX_PER_RUN: only a plain non-negative integer (/^\d+$/) is
+ * accepted, clamped to `max`; anything else warns and yields `fallback`.
+ */
+export function envCeiling(name: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number {
+  const raw = process.env[name]?.trim()
+  if (!raw) return fallback
+  if (!/^\d+$/.test(raw)) {
+    console.warn(`⚠️ ${name}="${raw}" is not a non-negative integer; using ${fallback}`)
+    return fallback
+  }
+  return Math.min(Number.parseInt(raw, 10), max)
+}
