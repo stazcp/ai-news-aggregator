@@ -1,22 +1,23 @@
 'use client'
 
-import NextImage from 'next/image'
 import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { fitText, packCircles } from '@/lib/homepage/bubbles'
 import type { FrontPageStory } from '@/lib/homepage/frontPage'
-import { briefHeadline, contrastingHeadlines } from '@/lib/homepage/headlines'
+import { briefHeadline } from '@/lib/homepage/headlines'
 import { cn, plural } from '@/lib/utils'
 import Brief from '../Brief'
 import StoryLink from '../StoryLink'
-import { TimeAgo } from '../time'
+import { Readout, SplitScreen } from '../StoryParts'
 import type { FrontPageViewProps } from './types'
 
 const COUNT = 24
 const GAP = 5
 /** With fewer bubbles than this, they grow to use the space. */
 const FEW = 14
-const MIN_TEXT = 12
-const MAX_TEXT = 30
+const MIN_TEXT = 13
+const MAX_TEXT = 36
+/** How wide this typeface's letters are, as a share of the type size. */
+const LETTER = 0.46
 
 const DESKTOP = '(min-width: 1024px)'
 function useIsDesktop(): boolean {
@@ -62,7 +63,7 @@ function layOut(stories: FrontPageStory[], width: number) {
     .reverse()
     .map(({ story, words }) => {
       let r = Math.max(floor, largest * Math.sqrt(story.outletCount / most))
-      while (r < smallest * 1.45 && !fitText(words, r, MIN_TEXT, MIN_TEXT)) r += 2
+      while (r < smallest * 1.45 && !fitText(words, r, MIN_TEXT, MIN_TEXT, LETTER)) r += 2
       floor = r
       return { story, words, r }
     })
@@ -78,7 +79,7 @@ function layOut(stories: FrontPageStory[], width: number) {
       story,
       words,
       circle: circles[i],
-      text: fitText(words, circles[i].r, MIN_TEXT, MAX_TEXT),
+      text: fitText(words, circles[i].r, MIN_TEXT, MAX_TEXT, LETTER),
     })),
   }
 }
@@ -95,47 +96,24 @@ function Preview({
   headingRef: RefObject<HTMLHeadingElement | null>
   onBack: () => void
 }) {
-  const quotes = useMemo(() => contrastingHeadlines(story, 3, story.title), [story])
   return (
     <aside
       aria-label="Chosen story"
-      className="sticky top-18 hidden flex-col gap-4 border-t-4 border-hot bg-card p-6 lg:flex"
+      className="sticky top-18 hidden flex-col bg-card lg:flex"
     >
-      <h2
-        ref={headingRef}
-        tabIndex={-1}
-        className="display text-3xl leading-[1.04] outline-none"
-      >
-        {story.title}
-      </h2>
-      {story.short && <p className="text-muted-foreground">{story.short}</p>}
-      <h3 className="mt-1 font-bold">How outlets put it</h3>
-      <ul className="space-y-1">
-        {quotes.map((report) => (
-          <li key={report.url}>
-            <a
-              href={report.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block bg-muted px-4 py-3 leading-snug hover:bg-secondary"
-            >
-              <span className="block text-sm font-semibold">
-                {report.outlet}
-                <span className="font-normal text-muted-foreground">
-                  {' · '}
-                  <TimeAgo iso={report.at} />
-                </span>
-              </span>
-              {report.title}
-              <span className="sr-only"> (opens in a new tab)</span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <div className="brackets relative -mx-px -mt-px border border-line p-6">
+        <Readout story={story} />
+        <h2 ref={headingRef} tabIndex={-1} className="display mt-2 text-3xl outline-none">
+          {story.title}
+        </h2>
+        {story.short && <p className="mt-3 leading-snug text-muted-foreground">{story.short}</p>}
+      </div>
+      <h3 className="sr-only">How outlets put it</h3>
+      <SplitScreen story={story} count={3} besides={story.title} className="-mx-px" />
       <StoryLink
         story={story}
         onOpen={openStory}
-        className="flex min-h-12 items-center justify-center bg-hot font-bold text-background hover:bg-foreground"
+        className="flex min-h-11 items-center justify-center bg-hot font-bold text-background hover:bg-foreground"
       >
         Summary and all {plural(story.outletCount, 'outlet')}
       </StoryLink>
@@ -150,25 +128,16 @@ function Preview({
   )
 }
 
-/** The story's picture behind its words, dark enough to read them on any picture. */
-function Backdrop({ story, size }: { story: FrontPageStory; size: number }) {
-  const [failed, setFailed] = useState(0)
-  const image = story.images[failed]
-  if (!image) return null
-  return (
-    <>
-      <NextImage
-        key={image.url}
-        src={image.url}
-        alt=""
-        fill
-        sizes={`${Math.ceil(size)}px`}
-        className="object-cover contrast-125 grayscale"
-        onError={() => setFailed(failed + 1)}
-      />
-      <span className="absolute inset-0 bg-[#0f1419]/70 transition-colors group-hover:bg-[#0f1419]/60" />
-    </>
-  )
+/** As a heat camera shows it: the more outlets, the closer to white. */
+function heat(outlets: number, most: number): React.CSSProperties {
+  const share = Math.sqrt(outlets / most)
+  const hot = share > 0.85
+  const core = Math.round(hot ? 215 + (40 * (share - 0.85)) / 0.15 : 38 + 78 * (share / 0.85) ** 2)
+  const edge = core - (hot ? 50 : 24)
+  return {
+    background: `radial-gradient(circle at 45% 40%, rgb(${core} ${core} ${core}), rgb(${edge} ${edge + 1} ${edge + 3}))`,
+    color: hot ? 'var(--background)' : undefined,
+  }
 }
 
 /** A map of the day: one bubble a story, bigger the more outlets report it. */
@@ -192,23 +161,19 @@ export default function BubblesView({
   const others = stories.filter((s) => !inBubbles.has(s.id))
 
   return (
-    <div className="gutter pt-8">
+    <div className="gutter pt-6">
       <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,21rem)] xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
         <ul
           ref={mapRef}
           aria-label="Stories, most covered first"
-          className="relative"
+          className="relative bg-[linear-gradient(#ffffff12_1px,transparent_1px),linear-gradient(90deg,#ffffff12_1px,transparent_1px)] bg-size-[44px_44px]"
           style={{ height }}
         >
           {bubbles.map(({ story: s, circle: { x, y, r }, words, text }, i) => {
-            const top = i === 0
-            const className = cn(
-              'group relative flex size-full cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 text-center font-bold transition-transform hover:scale-104 aria-pressed:border-4 aria-pressed:border-foreground motion-reduce:transition-none',
-              top ? 'border-hot bg-hot text-background' : 'bg-card hover:border-hot'
-            )
+            const className =
+              'relative flex size-full cursor-pointer items-center justify-center rounded-full text-center font-semibold hover:outline-2 hover:outline-hot aria-pressed:brackets [--mark:var(--hot)] [--mark-inset:-5px]'
             const content = (
               <>
-                {!top && <Backdrop story={s} size={r * 2} />}
                 <span
                   className={cn('relative leading-[1.1]', text ? 'whitespace-pre' : 'line-clamp-5 px-[12%]')}
                   style={{ fontSize: text?.size ?? MIN_TEXT }}
@@ -221,7 +186,7 @@ export default function BubblesView({
             return (
               <li
                 key={s.id}
-                className="bubble-in absolute hover:z-1"
+                className="bubble-in absolute hover:z-1 has-aria-pressed:z-1"
                 style={{
                   left: x - r,
                   top: y - r,
@@ -240,11 +205,17 @@ export default function BubblesView({
                       if (event.detail === 0) previewRef.current?.focus({ preventScroll: true })
                     }}
                     className={className}
+                    style={heat(s.outletCount, bubbles[0].story.outletCount)}
                   >
                     {content}
                   </button>
                 ) : (
-                  <StoryLink story={s} onOpen={openStory} className={className}>
+                  <StoryLink
+                    story={s}
+                    onOpen={openStory}
+                    className={className}
+                    style={heat(s.outletCount, bubbles[0].story.outletCount)}
+                  >
                     {content}
                   </StoryLink>
                 )}
@@ -270,7 +241,7 @@ export default function BubblesView({
 
       {others.length > 0 && (
         <section aria-labelledby="more-stories" className="mt-12">
-          <h2 id="more-stories" className="display text-2xl sm:text-3xl">
+          <h2 id="more-stories" className="display text-3xl">
             {plural(others.length, 'more story', 'more stories')}
           </h2>
           <ul className="mt-3 grid gap-x-8 sm:grid-cols-2 lg:grid-cols-3">

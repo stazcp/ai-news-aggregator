@@ -40,17 +40,17 @@ function StoryBody({
   const summary = story.summary || story.short
   return (
     <div className="px-5 pb-12 sm:px-8">
-      <p className="text-sm text-muted-foreground">
-        <span className="font-semibold text-foreground">{story.topic}</span>
+      <p className="readout">
+        <span className="font-semibold text-hot">{story.topic}</span>
         <span aria-hidden> · </span>
         Latest report <TimeAgo iso={story.updatedAt} />
       </p>
-      <h2 id="story-title" tabIndex={-1} className="outline-none mt-1.5 display text-3xl leading-[1.02] sm:text-5xl">
+      <h2 id="story-title" tabIndex={-1} className="outline-none mt-1.5 display text-4xl sm:text-5xl">
         {story.title}
       </h2>
       {summary ? (
         <>
-          <p className="mt-5 max-w-[65ch] text-lg leading-[1.65]">{summary}</p>
+          <p className="mt-5 max-w-[65ch] text-xl leading-normal">{summary}</p>
           <p className="mt-3 text-sm text-muted-foreground">
             Written by AI from the reports below. It can be wrong, so check the sources.
           </p>
@@ -187,7 +187,7 @@ export default function StoryPanel({
       onClick={(event) => {
         if (pressedBackdrop.current && event.target === event.currentTarget) onClose()
       }}
-      className="story-panel fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-3xl overflow-y-auto overscroll-contain border-l-4 border-hot bg-background text-foreground"
+      className="story-panel fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-3xl overflow-y-auto overscroll-contain border-l border-line bg-background text-foreground"
     >
       {story && (
         <div className="min-h-full">

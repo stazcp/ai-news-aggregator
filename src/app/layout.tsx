@@ -1,13 +1,17 @@
 import type { Metadata, Viewport } from 'next'
-import { Archivo, Geist } from 'next/font/google'
+import { Barlow_Condensed, IBM_Plex_Mono } from 'next/font/google'
 import { Analytics } from '@vercel/analytics/next'
 import './globals.css'
 import QueryProvider from '@/components/QueryProvider'
 import { isProjectPaused } from '@/lib/config/projectState'
 
-const geist = Geist({ variable: '--font-geist', subsets: ['latin'] })
-// Headlines: wide and heavy, which is what the width axis is for
-const archivo = Archivo({ variable: '--font-archivo', subsets: ['latin'], axes: ['wdth'] })
+const condensed = Barlow_Condensed({
+  variable: '--font-condensed',
+  subsets: ['latin'],
+  weight: ['500', '600', '700'],
+})
+// Instrument readouts only
+const mono = IBM_Plex_Mono({ variable: '--font-plex', subsets: ['latin'], weight: ['500', '600'] })
 
 export const metadata: Metadata = {
   title: 'AI News Aggregator',
@@ -15,12 +19,12 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  themeColor: '#0f1419',
+  themeColor: '#0c0d0e',
 }
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${geist.variable} ${archivo.variable}`}>
+    <html lang="en" className={`${condensed.variable} ${mono.variable}`}>
       <body>
         <QueryProvider>{children}</QueryProvider>
         {!isProjectPaused() && <Analytics />}

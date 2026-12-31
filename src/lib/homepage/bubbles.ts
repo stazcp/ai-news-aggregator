@@ -69,14 +69,14 @@ const LETTER = 0.56
 const LINE = 1.1
 
 /** Words over lines so that each fits the circle at its height; null if they can't. */
-function wrap(words: string[], r: number, size: number, count: number): string[] | null {
+function wrap(words: string[], r: number, size: number, count: number, letter: number): string[] | null {
   const lines: string[] = []
   let at = 0
   for (let i = 0; i < count; i++) {
     const top = (i - count / 2) * size * LINE
     const edge = Math.max(Math.abs(top), Math.abs(top + size * LINE))
     if (edge >= r) return null
-    const room = (2 * Math.sqrt(r * r - edge * edge)) / (size * LETTER)
+    const room = (2 * Math.sqrt(r * r - edge * edge)) / (size * letter)
     let line = ''
     while (at < words.length && `${line} ${words[at]}`.trim().length <= room) {
       line = `${line} ${words[at++]}`.trim()
@@ -91,13 +91,15 @@ export function fitText(
   text: string,
   radius: number,
   min: number,
-  max: number
+  max: number,
+  /** Average width of a letter, as a share of the type size: the typeface's own. */
+  letter = LETTER
 ): { size: number; lines: string[] } | null {
   const words = text.split(/\s+/).filter(Boolean)
   const r = radius * 0.9
   for (let size = max; size >= min; size -= 0.5) {
     for (let count = 1; count * size * LINE < 2 * r; count++) {
-      const lines = wrap(words, r, size, count)
+      const lines = wrap(words, r, size, count, letter)
       if (lines) return { size, lines }
     }
   }

@@ -1,6 +1,6 @@
 'use client'
 
-import type { MouseEvent, ReactNode } from 'react'
+import type { CSSProperties, MouseEvent, ReactNode } from 'react'
 import type { FrontPageStory } from '@/lib/homepage/frontPage'
 import { useLinkTo } from './useUrlParam'
 
@@ -13,11 +13,13 @@ export default function StoryLink({
   story,
   onOpen,
   className,
+  style,
   children,
 }: {
   story: FrontPageStory
   onOpen: (id: string) => void
   className?: string
+  style?: CSSProperties
   children: ReactNode
 }) {
   const href = useLinkTo('story', story.id)
@@ -30,6 +32,7 @@ export default function StoryLink({
         onOpen(story.id)
       }}
       className={className}
+      style={style}
     >
       {children}
     </a>

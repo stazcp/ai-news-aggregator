@@ -25,8 +25,8 @@ export interface FrontPageView {
   id: string
   /** Its name in the switch. */
   label: string
-  /** The page's headline in two parts, the second one louder. */
-  title: [string, string]
+  /** The page's headline. */
+  title: string
   /** What the reader is looking at. */
   intro: (page: FrontPage) => string
   Component: ComponentType<FrontPageViewProps>

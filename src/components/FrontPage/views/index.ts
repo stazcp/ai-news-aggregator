@@ -8,7 +8,7 @@ export const VIEWS: [FrontPageView, ...FrontPageView[]] = [
   {
     id: 'headlines',
     label: 'Headlines',
-    title: ['Same story,', 'different headlines'],
+    title: 'Same story, different headlines',
     intro: (page) =>
       `We group ${plural(page.reportCount, 'report')} from ${plural(page.outletCount, 'outlet')} into ${plural(page.stories.length, 'story', 'stories')}, so you can see what happened and how each outlet told it.`,
     Component: HeadlinesView,
@@ -16,8 +16,8 @@ export const VIEWS: [FrontPageView, ...FrontPageView[]] = [
   {
     id: 'bubbles',
     label: 'Bubbles',
-    title: ['Bigger bubble,', 'bigger story'],
-    intro: () => 'Each bubble is one story. The bigger it is, the more outlets are covering it.',
+    title: 'Where the news is',
+    intro: () => 'Each bubble is one story. The bigger and brighter it is, the more outlets are covering it.',
     Component: BubblesView,
   },
 ]
