@@ -299,3 +299,7 @@ export function buildCategorySummaryPayload(
 export const getCacheTtl = (): number => {
   return envInt('CACHE_TTL_SECONDS', ENV_DEFAULTS.cacheTtlSeconds)
 }
+
+/** "1 outlet", "1,200 outlets". */
+export const plural = (n: number, one: string, many = `${one}s`): string =>
+  `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`

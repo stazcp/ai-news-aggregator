@@ -1,0 +1,29 @@
+import type { ComponentType } from 'react'
+import type { FrontPage, FrontPageStory } from '@/lib/homepage/frontPage'
+import type { CategoryDigest } from '@/lib/utils'
+
+/**
+ * Everything a view gets. A view only decides how this looks: it does not
+ * fetch, read the address, or know how a story opens.
+ */
+export interface FrontPageViewProps {
+  page: FrontPage
+  /** The topic being read; '' for all. */
+  topic: string
+  /** The stories to show, most important first; at least one. */
+  stories: FrontPageStory[]
+  digest?: CategoryDigest
+  openStory: (id: string) => void
+  selectTopic: (topic: string) => void
+}
+
+export interface FrontPageView {
+  /** Used in the address (?view=). */
+  id: string
+  /** Its name in the switch. */
+  label: string
+  /** The page's headline and what the reader is looking at. */
+  title: string
+  intro: (page: FrontPage) => string
+  Component: ComponentType<FrontPageViewProps>
+}

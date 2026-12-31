@@ -1,12 +1,11 @@
 import type { Metadata, Viewport } from 'next'
-import { Schibsted_Grotesk, Source_Serif_4 } from 'next/font/google'
+import { Geist } from 'next/font/google'
 import { Analytics } from '@vercel/analytics/next'
 import './globals.css'
 import QueryProvider from '@/components/QueryProvider'
 import { isProjectPaused } from '@/lib/config/projectState'
 
-const schibsted = Schibsted_Grotesk({ variable: '--font-schibsted', subsets: ['latin'] })
-const sourceSerif = Source_Serif_4({ variable: '--font-source-serif', subsets: ['latin'] })
+const geist = Geist({ variable: '--font-geist', subsets: ['latin'] })
 
 export const metadata: Metadata = {
   title: 'AI News Aggregator',
@@ -14,15 +13,12 @@ export const metadata: Metadata = {
 }
 
 export const viewport: Viewport = {
-  themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#fcfcfb' },
-    { media: '(prefers-color-scheme: dark)', color: '#121417' },
-  ],
+  themeColor: '#0f1419',
 }
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${schibsted.variable} ${sourceSerif.variable}`}>
+    <html lang="en" className={geist.variable}>
       <body>
         <QueryProvider>{children}</QueryProvider>
         {!isProjectPaused() && <Analytics />}

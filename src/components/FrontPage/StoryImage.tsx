@@ -25,7 +25,7 @@ export default function StoryImage({ images, sizes, className, priority, credit 
   if (!image) return null
   return (
     <figure className={cn('min-w-0', className)}>
-      <div className="relative aspect-[3/2] overflow-hidden rounded-sm bg-muted">
+      <div className="relative aspect-[3/2] overflow-hidden rounded-lg bg-muted">
         <NextImage
           key={image.url}
           src={image.url}

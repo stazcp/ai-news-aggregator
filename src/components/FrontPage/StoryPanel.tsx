@@ -3,10 +3,9 @@
 import { ExternalLink, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FrontPageReport, FrontPageStory } from '@/lib/homepage/frontPage'
-import Coverage, { plural } from './Coverage'
+import { plural } from '@/lib/utils'
 import StoryImage from './StoryImage'
 import { TimeAgo } from './time'
-import type { OpenStory } from './StoryCard'
 
 const OUTLETS_SHOWN = 8
 
@@ -28,7 +27,7 @@ function StoryBody({
 }: {
   story: FrontPageStory
   related: FrontPageStory[]
-  onOpen: OpenStory
+  onOpen: (id: string) => void
 }) {
   const [showAll, setShowAll] = useState(false)
   const listRef = useRef<HTMLUListElement>(null)
@@ -49,10 +48,9 @@ function StoryBody({
       <h2 id="story-title" tabIndex={-1} className="outline-none mt-1.5 text-3xl font-bold leading-[1.1] tracking-tight text-balance sm:text-4xl">
         {story.title}
       </h2>
-      <Coverage story={story} className="mt-4" />
       {summary ? (
         <>
-          <p className="mt-5 max-w-[65ch] font-serif text-lg leading-[1.65]">{summary}</p>
+          <p className="mt-5 max-w-[65ch] text-lg leading-[1.65]">{summary}</p>
           <p className="mt-3 text-sm text-muted-foreground">
             Written by AI from the reports below. It can be wrong, so check the sources.
           </p>
@@ -148,7 +146,7 @@ export default function StoryPanel({
 }: {
   story: FrontPageStory | null
   related: FrontPageStory[]
-  onOpen: OpenStory
+  onOpen: (id: string) => void
   onClose: () => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
