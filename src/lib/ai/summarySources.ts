@@ -12,9 +12,9 @@ export const SOURCE_TITLE_MAX_CHARS = 300
 export const SOURCE_URL_MAX_CHARS = 500
 export const SOURCE_NAME_MAX_CHARS = 100
 export const CATEGORY_CONTENT_MAX_CHARS = 4000
-// Label CategorySummary uses for the no-topic view
+// Label of the whole-day view
 export const TRENDING_CATEGORY_LABEL = "Today's top stories"
-// Must mirror CategorySummary's buildCategorySummaryPayload options exactly
+// Must mirror the options dbHomepage seeds digests with (seedCategoryDigestCaches)
 const CATEGORY_PAYLOAD_OPTIONS = {
   maxClusters: 4,
   maxArticlesPerCluster: 2,
@@ -123,7 +123,7 @@ export function resolveClusterSource(snapshot: HomepageData, id: string): Cluste
 }
 
 export interface CategorySource {
-  /** Server-computed payload id, the same one CategorySummary computes. */
+  /** Server-computed payload id, the same one dbHomepage seeds digests under. */
   id: string
   content: string
   /** Stored digest for this topic; when set, no generation is needed. */

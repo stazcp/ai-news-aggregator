@@ -1,10 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-import { createElement } from 'react'
-import { render, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-
 jest.mock('@/lib/cache', () => ({
   getCachedData: jest.fn(async () => null),
   setCachedData: jest.fn(),
@@ -14,15 +7,9 @@ jest.mock('@/lib/homepage/dbHomepage', () => ({
   getCachedDbHomepage: jest.fn(),
 }))
 
-jest.mock('next/navigation', () => ({
-  useSearchParams: () => new URLSearchParams(),
-}))
-
-import CategorySummary from '@/components/Summary/CategorySummary'
-import ClusterSummary from '@/components/Summary/ClusterSummary'
 import { getCachedData } from '@/lib/cache'
 import { getCachedDbHomepage } from '@/lib/homepage/dbHomepage'
-import { filterByTopic, topicForCategory } from '@/lib/utils'
+import { buildCategorySummaryPayload, filterByTopic } from '@/lib/utils'
 import {
   CATEGORY_CONTENT_MAX_CHARS,
   CLUSTER_SOURCE_ARTICLES,
@@ -39,25 +26,7 @@ import type { Article, StoryCluster } from '@/types'
 const mockGetCachedData = getCachedData as jest.Mock
 const mockGetCachedDbHomepage = getCachedDbHomepage as jest.Mock
 
-class VisibleObserver {
-  constructor(private cb: IntersectionObserverCallback) {}
-  observe(el: Element) {
-    this.cb([{ isIntersecting: true, target: el } as IntersectionObserverEntry], this as any)
-  }
-  unobserve() {}
-  disconnect() {}
-}
-
-const mockFetch = jest.fn()
-
-beforeAll(() => {
-  ;(global as any).IntersectionObserver = VisibleObserver
-  global.fetch = mockFetch as unknown as typeof fetch
-})
-
 beforeEach(() => {
-  mockFetch.mockReset()
-  mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({ summary: 'LIVE' }) })
   mockGetCachedData.mockReset().mockResolvedValue(null)
   mockGetCachedDbHomepage.mockReset()
   jest.spyOn(console, 'warn').mockImplementation(() => {})
@@ -110,56 +79,24 @@ function snapshot(): HomepageData {
   }
 }
 
-function renderUi(ui: React.ReactElement) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(createElement(QueryClientProvider, { client }, ui))
-}
-
-const sentBody = () => JSON.parse(mockFetch.mock.calls[0][1].body)
-
 describe('resolveCategorySource', () => {
-  it.each([[''], ['Technology'], ['World']])(
-    'computes the same payload id the client sends (topic %p)',
-    async (topic) => {
-      const data = snapshot()
-      const clusters = topic ? filterByTopic(data.storyClusters, [], topic).clusters : data.storyClusters
-      renderUi(
-        createElement(CategorySummary, {
-          topic: topic || undefined,
-          clusters,
-          isSummaryOpen: true,
-          onClose: () => {},
-        })
-      )
-      await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1))
-      const body = sentBody()
-      expect(body).toEqual({ kind: 'category', topic, id: expect.any(String) })
-      expect(resolveCategorySource(data, topic)!.id).toBe(body.id)
-    }
-  )
-
-  it.each([['technology'], ['TECHNOLOGY'], ['world news'], ['World News'], ['AI'], ['ai']])(
-    'matches the server id when the URL topic is %p',
-    async (rawTopic) => {
-      const data = snapshot()
-      // HomeClient canonicalises the URL topic, then filters with it
-      const canonical = topicForCategory(rawTopic)!
-      const clusters = filterByTopic(data.storyClusters, [], canonical).clusters
-      renderUi(
-        createElement(CategorySummary, {
-          topic: canonical,
-          clusters,
-          isSummaryOpen: true,
-          onClose: () => {},
-        })
-      )
-      await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1))
-      const body = sentBody()
-      expect(body.topic).toBe(canonical)
-      expect(['Technology', 'World', 'Artificial Intelligence']).toContain(body.topic)
-      expect(resolveCategorySource(data, body.topic)!.id).toBe(body.id)
-    }
-  )
+  it.each([
+    ['', "Today's top stories"],
+    ['Technology', 'Technology'],
+    ['World', 'World'],
+  ])('computes the payload id dbHomepage seeds digests under (topic %p)', (topic, label) => {
+    const data = snapshot()
+    const clusters = topic
+      ? filterByTopic(data.storyClusters, [], topic).clusters
+      : data.storyClusters
+    // The options seedCategoryDigestCaches uses
+    const seeded = buildCategorySummaryPayload(label, clusters, [], {
+      maxClusters: 4,
+      maxArticlesPerCluster: 2,
+      maxStandaloneArticles: 0,
+    })!
+    expect(resolveCategorySource(data, topic)!.id).toBe(seeded.id)
+  })
 
   it('returns null for a topic with no stories', () => {
     expect(resolveCategorySource(snapshot(), 'Health')).toBeNull()
@@ -181,16 +118,10 @@ describe('resolveCategorySource', () => {
 })
 
 describe('resolveClusterSource', () => {
-  it('matches the id and member count the client sends', async () => {
-    const data = snapshot()
-    const cluster = data.storyClusters[2]
-    renderUi(createElement(ClusterSummary, { cluster, eager: true }))
-    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1))
-    const body = sentBody()
-    expect(body).toEqual({ kind: 'cluster', id: 'st-3', n: 12 })
-    const source = resolveClusterSource(data, body.id)!
-    expect(source.clusterId).toBe(body.id)
-    expect(source.memberCount).toBe(body.n)
+  it('resolves a story by id with its full member count', () => {
+    const source = resolveClusterSource(snapshot(), 'st-3')!
+    expect(source.clusterId).toBe('st-3')
+    expect(source.memberCount).toBe(12)
   })
 
   it('keeps the first 8 articles and clips title and url', () => {

@@ -9,4 +9,6 @@ export interface HomepageData {
   lastUpdated: string
   /** Stored whole-day digest JSON for the default "Summary of the Day". */
   dailyDigest?: string
+  /** Stored digest JSON by UI topic name. Absent on snapshots cached before it existed. */
+  topicDigests?: Record<string, string>
 }

@@ -1,8 +1,4 @@
 import type { NextConfig } from 'next'
-import { ENV_DEFAULTS, envInt } from './src/lib/config/env'
-
-const runtimeQuality = envInt('NEXT_PUBLIC_IMAGE_QUALITY', ENV_DEFAULTS.nextPublicImageQuality)
-const qualities = Array.from(new Set([75, runtimeQuality])).filter((q) => !Number.isNaN(q))
 
 const nextConfig: NextConfig = {
   images: {
@@ -10,7 +6,12 @@ const nextConfig: NextConfig = {
       { protocol: 'https', hostname: '**' },
       { protocol: 'http', hostname: '**' },
     ],
-    qualities,
+    qualities: [75],
+    // Publishers' picture URLs do not change, and each first conversion makes a
+    // reader wait, so converted copies are kept for 31 days in few sizes.
+    minimumCacheTTL: 60 * 60 * 24 * 31,
+    deviceSizes: [640, 828, 1200, 1920],
+    imageSizes: [128, 256, 384],
   },
   serverExternalPackages: ['rss-parser'],
 }

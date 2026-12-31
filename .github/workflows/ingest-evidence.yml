@@ -78,3 +78,14 @@ jobs:
           # (60 summaries per run; fail below 80% homepage coverage).
           SUMMARY_MAX_PER_RUN: ${{ vars.SUMMARY_MAX_PER_RUN }}
           SUMMARY_MIN_COVERAGE: ${{ vars.SUMMARY_MIN_COVERAGE }}
+
+      # The front page is prebuilt and refreshed by the first request after it
+      # expires. Asking here means that request is not a reader's. The second
+      # call confirms the new copy; a failure never fails the ingest.
+      - name: Refresh the front page
+        continue-on-error: true
+        run: |
+          url=https://ai-news-aggregator.vercel.app/
+          curl -fsS --max-time 60 -o /dev/null "$url"
+          sleep 20
+          curl -fsS --max-time 60 -o /dev/null -w 'front page: HTTP %{http_code}, first byte %{time_starttransfer}s\n' "$url"

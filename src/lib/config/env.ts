@@ -73,17 +73,8 @@ export const ENV_DEFAULTS = {
   scoreImagePenaltyNone: -2,
 
   // UI / client
-  nextPublicSummaryOnDemand: true,
   nextPublicMinImageWidth: 320,
   nextPublicMinImageHeight: 200,
-  nextPublicImageQuality: 85,
-  nextPublicTopicActivityWeight: 1,
-  nextPublicTopicRecencyWeight: 1,
-  nextPublicTopicRecencyHalfLifeHours: 24,
-
-  // Article card keeps stricter client-side image guard when env is absent
-  articleCardMinImageWidth: 480,
-  articleCardMinImageHeight: 300,
 } as const
 
 export function envString(name: string, fallback: string): string {

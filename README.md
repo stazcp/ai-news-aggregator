@@ -6,7 +6,7 @@ An intelligent news aggregation platform that uses AI to cluster, summarize, and
 
 - **AI-Powered Clustering**: Groups related articles about the same events using advanced TF-IDF and LLM techniques
 - **Smart Summaries**: Generates concise AI summaries for each story cluster
-- **On‑Demand Summaries (Compact UI)**: When enabled, a small "Summarize with AI" button is shown and the summary card fits tightly to its contents until a summary is generated
+- **Prebuilt front page**: Served from the edge and refreshed in the background every 5 minutes. Summaries are written during ingest, so reading never waits for AI
 - **Multi-Source Aggregation**: Fetches news from 50+ RSS feeds across various categories
 - **Real-time Updates**: Caches data for performance while keeping content fresh
 - **Topic Filtering**: Filter news by trending topics and categories
@@ -53,9 +53,8 @@ The core intelligence lies in a sophisticated multi-stage clustering system:
 ### 3. **Content Enhancement**
 
 - **AI Summaries**: Generates concise summaries for each story cluster
-- **Image Collages**: Creates visual collages from article images
 - **Severity Scoring**: Ranks stories by importance and impact
-- **Trending Topics**: Identifies and highlights trending topics
+- **Topics**: Files each story under one topic
 
 ### 4. **Performance Optimization**
 
@@ -146,10 +145,6 @@ GOOGLE_REDIRECT_URI=http://localhost:3000/api/youtube/callback
 # the /channels page shows "Signed in as <address>": add that address here.
 YOUTUBE_OWNER_EMAILS=you@example.com
 
-# Optional: Summaries UX
-# When true (default), summaries are requested manually via a compact button
-# and the summary card shrinks to fit its content until the summary is loaded.
-NEXT_PUBLIC_SUMMARY_ON_DEMAND=true
 
 # Optional: Clustering configuration
 PRECLUSTER_THRESHOLD=0.38          # Similarity threshold for pre-clustering
@@ -206,10 +201,6 @@ The app is highly configurable through environment variables:
 - `CLUSTER_EXPAND_SIM`: Similarity threshold for cluster expansion
 - `CLUSTER_EXPAND_MAX_ADD`: Maximum articles to add per cluster
 - `CLUSTER_EXPAND_TIME_HOURS`: Time window for cluster expansion
-
-### **Summaries UX**
-
-- `NEXT_PUBLIC_SUMMARY_ON_DEMAND` (boolean): When `true` (default), summaries are triggered manually via a button. The summary card uses content-based width until the summary is available; when `false`, summaries load automatically on intersection.
 
 ## 🗄️ Storage
 

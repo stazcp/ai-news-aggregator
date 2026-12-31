@@ -37,7 +37,8 @@ Measured on the live site on 2026-12-31.
 
 ### Look
 
-- An editorial front page: one lead story, a secondary group, then the rest in sections by topic. All 60 stories can be reached by scrolling.
+- An editorial front page: one lead story, a secondary group, then a section for each topic. A busy topic shows its first 9 stories and one link to all of them.
+- The lead story's words come before its picture, so the first screen says something while pictures load.
 - Light and dark, following the reader's system setting.
 - Works from 360 px wide. Topics scroll sideways on a phone.
 

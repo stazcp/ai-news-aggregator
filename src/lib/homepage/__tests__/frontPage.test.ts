@@ -1,0 +1,152 @@
+import type { Article, StoryCluster } from '@/types'
+import { toFrontPage } from '../frontPage'
+import type { HomepageData } from '../types'
+
+let n = 0
+function article(source: string, category: string, extra: Partial<Article> = {}): Article {
+  n += 1
+  return {
+    id: `a${n}`,
+    title: `Report ${n}`,
+    description: 'EXCERPT',
+    url: `https://${source.toLowerCase().replace(/\W/g, '')}.com/${n}`,
+    urlToImage: '',
+    publishedAt: '2026-12-30T10:00:00.000Z',
+    source: { name: source, url: '' },
+    category,
+    ...extra,
+  }
+}
+
+function cluster(id: string, title: string, articles: Article[], extra: Partial<StoryCluster> = {}) {
+  return { id, clusterTitle: title, articleIds: articles.map((a) => a.id), articles, ...extra }
+}
+
+function data(storyClusters: StoryCluster[], extra: Partial<HomepageData> = {}): HomepageData {
+  return {
+    storyClusters,
+    unclusteredArticles: [article('Reuters', 'World', { title: 'UNSHOWN' })],
+    rateLimitMessage: null,
+    topics: [],
+    lastUpdated: '2026-12-30T11:00:00.000Z',
+    ...extra,
+  }
+}
+
+describe('toFrontPage', () => {
+  it('counts outlets, not reports, and lists reports newest first', () => {
+    const page = toFrontPage(
+      data([
+        cluster('st-1', 'Storm', [
+          article('Reuters', 'World News', { publishedAt: '2026-12-30T08:00:00.000Z' }),
+          article('Reuters', 'World News', { publishedAt: '2026-12-30T10:00:00.000Z' }),
+          article('BBC News', 'US News', { publishedAt: '2026-12-30T09:00:00.000Z' }),
+        ]),
+      ])
+    )
+    const [story] = page.stories
+    expect(story.outletCount).toBe(2)
+    expect(story.reports.map((r) => r.at.slice(11, 13))).toEqual(['10', '09', '08'])
+    expect(story.updatedAt).toBe('2026-12-30T10:00:00.000Z')
+    expect(page).toMatchObject({ reportCount: 3, outletCount: 2 })
+  })
+
+  it('sends no excerpt and no unshown article', () => {
+    const json = JSON.stringify(
+      toFrontPage(data([cluster('st-1', 'Storm', [article('Reuters', 'World')])]))
+    )
+    expect(json).not.toMatch(/EXCERPT|UNSHOWN/)
+  })
+
+  it('puts every story in exactly one topic, busiest first, uncategorised last', () => {
+    const page = toFrontPage(
+      data([
+        cluster('st-1', 'One', [article('A', ''), article('B', ''), article('C', ''), article('D', '')]),
+        cluster('st-2', 'Two', [article('A', 'Technology')]),
+        cluster('st-3', 'Three', [article('A', 'World News'), article('B', 'World News')]),
+        cluster('st-4', 'Four', [article('A', 'Technology'), article('B', 'Technology')]),
+      ])
+    )
+    expect(page.topics).toEqual([
+      { name: 'Technology', storyIds: ['st-2', 'st-4'] },
+      { name: 'World', storyIds: ['st-3'] },
+      { name: 'More news', storyIds: ['st-1'] },
+    ])
+  })
+
+  it('carries stored digests and drops unusable summaries', () => {
+    const page = toFrontPage(
+      data(
+        [
+          cluster('st-1', 'One', [article('A', 'Technology')], {
+            summary: 'Headline one • Headline two',
+          }),
+        ],
+        {
+          dailyDigest: JSON.stringify({ lede: 'The day.', takeaways: ['One.'] }),
+          topicDigests: { Technology: JSON.stringify({ lede: 'Tech.', takeaways: [] }) },
+        }
+      )
+    )
+    expect(page.digest).toEqual({ lede: 'The day.', takeaways: ['One.'] })
+    expect(page.topics[0].digest).toEqual({ lede: 'Tech.', takeaways: [] })
+    expect(page.stories[0].summary).toBe('')
+  })
+
+  it('offers only usable pictures, each once, with their outlet', () => {
+    const good = 'https://img.example.com/good.jpg'
+    const page = toFrontPage(
+      data([
+        cluster(
+          'st-1',
+          'One',
+          [
+            article('Reuters', 'World', { urlToImage: good, imageWidth: 1200, imageHeight: 800 }),
+            article('BBC News', 'World', { urlToImage: 'https://img.example.com/tiny.jpg', imageWidth: 90 }),
+            article('UPI', 'World', { urlToImage: 'https://cdnph.upi.com/x.jpg' }),
+          ],
+          { imageUrls: ['https://placehold.co/600x400', good, 'javascript:alert(1)', 'not a url'] }
+        ),
+      ])
+    )
+    expect(page.stories[0].images).toEqual([{ url: good, outlet: 'Reuters' }])
+  })
+
+  it('keeps a related story only when the headlines share a telling word', () => {
+    const page = toFrontPage(
+      data([
+        cluster('st-1', 'Snap faces payout over youth addiction claims', [article('A', 'World')], {
+          relatedClusterIds: ['st-2', 'st-3', 'st-gone'],
+        }),
+        cluster('st-2', 'Hyundai to pay settlement over fire-prone engines', [article('A', 'World')]),
+        cluster('st-3', 'States weigh new rules after Snap payout', [article('A', 'World')]),
+      ])
+    )
+    expect(page.stories[0].relatedIds).toEqual(['st-3'])
+  })
+
+  it('drops an outlet name the feed appended to the headline, and nothing else', () => {
+    const titles = ['Kering CEO apologizes - ABC News', 'Pope Leo in Cuba - what we know'].map(
+      (title, i) =>
+        toFrontPage(
+          data([
+            cluster(`st-${i}`, title, [
+              article('ABC News', 'World', { url: 'https://abcnews.go.com/1' }),
+            ]),
+          ])
+        ).stories[0].title
+    )
+    expect(titles).toEqual(['Kering CEO apologizes', 'Pope Leo in Cuba - what we know'])
+  })
+
+  it('skips stories with no id or no reports', () => {
+    const page = toFrontPage(
+      data([
+        cluster('st-1', 'Empty', []),
+        { ...cluster('x', 'No id', [article('A', 'World')]), id: undefined },
+      ])
+    )
+    expect(page.stories).toEqual([])
+    expect(page.topics).toEqual([])
+  })
+})
