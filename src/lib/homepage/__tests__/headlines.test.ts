@@ -1,7 +1,7 @@
 import type { FrontPageStory } from '../frontPage'
 import { briefHeadline, contrastingHeadlines, markOwnWords } from '../headlines'
 
-function story(title: string, reports: [string, string][]): FrontPageStory {
+function story(title: string, reports: [outlet: string, headline: string, at?: string][]): FrontPageStory {
   return {
     id: 'st-1',
     title,
@@ -10,11 +10,11 @@ function story(title: string, reports: [string, string][]): FrontPageStory {
     topic: 'World',
     updatedAt: '2026-12-30T10:00:00.000Z',
     outletCount: new Set(reports.map(([outlet]) => outlet)).size,
-    reports: reports.map(([outlet, headline], i) => ({
+    reports: reports.map(([outlet, headline, at = '2026-12-30T10:00:00.000Z'], i) => ({
       outlet,
       title: headline,
       url: `https://example.com/${i}`,
-      at: '2026-12-30T10:00:00.000Z',
+      at,
     })),
     images: [],
     relatedIds: [],
@@ -49,6 +49,15 @@ describe('contrastingHeadlines', () => {
     expect(contrastingHeadlines(same, 4)).toHaveLength(1)
   })
 
+  it('does not set an outdated headline beside a newer one', () => {
+    const collapse = story('Building collapse toll rises', [
+      ['Euronews', 'Building collapse death toll rises to eight', '2026-12-30T07:22:00.000Z'],
+      ['BBC', 'Eight dead in building collapse', '2026-12-30T05:00:00.000Z'],
+      ['UPI', '2 dead, 10 missing in building collapse', '2026-12-29T09:00:00.000Z'],
+    ])
+    expect(contrastingHeadlines(collapse, 4).map((r) => r.outlet).sort()).toEqual(['BBC', 'Euronews'])
+  })
+
   it('falls back to the newest report when no headline qualifies', () => {
     const only = story('Snap settles', [['Techmeme', 'Snap settles (Axios)']])
     expect(contrastingHeadlines(only, 4).map((r) => r.outlet)).toEqual(['Techmeme'])
@@ -64,6 +73,14 @@ describe('briefHeadline', () => {
     expect(briefHeadline(s)).toBe('Hacker stole Google Gemini AI code')
   })
 
+  it('never says the opposite of the title', () => {
+    const musk = story('Musk says he cut off Anthropic access at SpaceX and Tesla after dispute', [
+      ['Bloomberg', 'Musk says SpaceX Anthropic access restored after dispute'],
+      ['CNBC', 'Musk did not cut off Anthropic access'],
+    ])
+    expect(briefHeadline(musk)).toBe(musk.title)
+  })
+
   it('keeps the title when the shorter ones say something else', () => {
     const s = story('Santos goalkeeper Diogenes dies after boating accident that killed three others', [
       ['Sky News', 'Goalkeeper missing after boating accident'],
@@ -74,6 +91,18 @@ describe('briefHeadline', () => {
 })
 
 describe('markOwnWords', () => {
+  const ownWords = (titles: string[]) =>
+    markOwnWords(titles).map((parts) => parts.filter((p) => p.own).map((p) => p.text))
+
+  it.each([
+    [['Crash kills 5', 'Crash kills 8'], [['5'], ['8']]],
+    [['Senator found guilty', 'Senator found not guilty'], [[], ['not']]],
+    [['Two dead in crash', '2 dead in crash'], [[], []]],
+    [['Snap to pay $500M over harm', 'Snap to pay $500 million over harms'], [[], []]],
+  ])('sees through spelling but not through facts: %j', (titles, own) => {
+    expect(ownWords(titles)).toEqual(own)
+  })
+
   it('marks what only one headline says, and loses no text', () => {
     const titles = ['Snap to pay $350 million over addiction', 'Snap to pay $500 million over child safety']
     const marked = markOwnWords(titles)

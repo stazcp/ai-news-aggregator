@@ -11,11 +11,12 @@ const READING_SCROLL_PX = 300
 
 /**
  * The copy on screen, and a newer one waiting. New stories replace the page
- * while the reader is at the top with nothing open; otherwise they are offered.
+ * while the reader is at the top with nothing open or chosen; otherwise they are
+ * offered.
  * A fuller copy of the same stories (summaries are written after the stories
  * are stored) goes in without asking.
  */
-function useShownPage(latest: FrontPage | undefined, storyParam: string) {
+function useShownPage(latest: FrontPage | undefined, storyParam: string, hasChosen: boolean) {
   const [shown, setShown] = useState(latest)
   const has = (page?: FrontPage) => !!page?.stories.some((s) => s.id === storyParam)
   const reading = !!storyParam && has(shown)
@@ -29,11 +30,11 @@ function useShownPage(latest: FrontPage | undefined, storyParam: string) {
   const show = useCallback(() => setShown(latest), [latest])
   useEffect(() => {
     if (!latest || latest === shown) return
-    const atTop = window.scrollY < READING_SCROLL_PX
-    if (!shown || linkedStoryArrived || (!reading && (isFuller || (hasNews && atTop)))) {
+    const idle = !hasChosen && window.scrollY < READING_SCROLL_PX
+    if (!shown || linkedStoryArrived || (!reading && (isFuller || (hasNews && idle)))) {
       setShown(latest)
     }
-  }, [latest, shown, reading, linkedStoryArrived, hasNews, isFuller])
+  }, [latest, shown, reading, linkedStoryArrived, hasChosen, hasNews, isFuller])
   return { page: shown ?? latest, waiting: hasNews, show }
 }
 
@@ -48,7 +49,14 @@ export function useFrontPage(initial?: FrontPage) {
 
   const topicParam = useUrlParam('topic')
   const storyParam = useUrlParam('story')
-  const { page, waiting, show } = useShownPage(data, storyParam)
+  // The story a view puts forward without opening it; another topic starts afresh
+  const [chosen, setChosen] = useState({ topic: '', id: '' })
+  const chosenId = chosen.topic === topicParam ? chosen.id : ''
+  const chooseStory = useCallback(
+    (id: string) => setChosen({ topic: topicParam, id }),
+    [topicParam]
+  )
+  const { page, waiting, show } = useShownPage(data, storyParam, !!chosenId)
 
   const byId = useMemo(() => new Map(page?.stories.map((s) => [s.id, s])), [page])
   const pick = (ids: string[]) =>
@@ -123,6 +131,8 @@ export function useFrontPage(initial?: FrontPage) {
     storyGone: missing && !isFetching && lookedFor.current === storyParam,
     hasNewStories: waiting,
     showNewStories: show,
+    chosenId,
+    chooseStory,
     openStory,
     closeStory,
     selectTopic,

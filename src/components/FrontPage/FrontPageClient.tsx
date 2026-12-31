@@ -104,6 +104,8 @@ export default function FrontPageClient({ initial }: { initial?: FrontPage }) {
             topic={topic}
             stories={stories}
             digest={front.digest}
+            chosenId={front.chosenId}
+            chooseStory={front.chooseStory}
             openStory={front.openStory}
             selectTopic={front.selectTopic}
           />

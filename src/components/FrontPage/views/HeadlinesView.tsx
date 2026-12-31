@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import type { FrontPageReport, FrontPageStory } from '@/lib/homepage/frontPage'
 import {
   briefHeadline,
@@ -8,10 +8,11 @@ import {
   markOwnWords,
   type HeadlinePart,
 } from '@/lib/homepage/headlines'
-import type { CategoryDigest } from '@/lib/utils'
 import { cn, plural } from '@/lib/utils'
+import Brief, { Heading } from '../Brief'
 import StoryImage from '../StoryImage'
 import StoryLink from '../StoryLink'
+import { TimeAgo } from '../time'
 import type { FrontPageViewProps } from './types'
 
 /** Stories that take turns in the big comparison. */
@@ -56,6 +57,10 @@ function Quote({
       </span>
       <span className="text-sm font-semibold">
         {report.outlet}
+        <span className="font-normal text-muted-foreground">
+          {' · '}
+          <TimeAgo iso={report.at} />
+        </span>
         <span className="sr-only"> (opens in a new tab)</span>
       </span>
     </a>
@@ -91,15 +96,6 @@ function Quotes({
   )
 }
 
-function Heading({ id, children }: { id?: string; children: React.ReactNode }) {
-  return (
-    <h2 id={id} className="flex items-center gap-2.5 text-xl font-semibold">
-      <span aria-hidden className="h-6 w-1 rounded-full bg-muted-foreground" />
-      {children}
-    </h2>
-  )
-}
-
 const pillClass = 'rounded-full px-3 py-1 text-xs font-semibold'
 
 function Pills({ story, showTopic = true }: { story: FrontPageStory; showTopic?: boolean }) {
@@ -114,9 +110,13 @@ function Pills({ story, showTopic = true }: { story: FrontPageStory; showTopic?:
 }
 
 /** One story at a time, told by up to four outlets. */
-function FaceOff({ stories, openStory }: { stories: FrontPageStory[]; openStory: OpenStory }) {
-  const [chosen, setChosen] = useState('')
-  const story = stories.find((s) => s.id === chosen) ?? stories[0]
+function FaceOff({
+  stories,
+  chosenId,
+  chooseStory,
+  openStory,
+}: Pick<FrontPageViewProps, 'stories' | 'chosenId' | 'chooseStory' | 'openStory'>) {
+  const story = stories.find((s) => s.id === chosenId) ?? stories[0]
   return (
     <div className="overflow-hidden rounded-xl border bg-card">
       {stories.length > 1 && (
@@ -130,7 +130,7 @@ function FaceOff({ stories, openStory }: { stories: FrontPageStory[]; openStory:
               key={s.id}
               type="button"
               aria-pressed={s === story}
-              onClick={() => setChosen(s.id)}
+              onClick={() => chooseStory(s.id)}
               className="flex min-h-20 w-52 shrink-0 cursor-pointer items-center border-b-2 border-transparent px-4 py-3 text-left text-sm leading-snug font-medium text-muted-foreground -outline-offset-2 not-last:border-r not-last:border-r-border hover:text-foreground aria-pressed:border-b-primary aria-pressed:bg-muted aria-pressed:text-foreground lg:w-auto lg:flex-1"
             >
               <span className="line-clamp-3">{briefHeadline(s)}</span>
@@ -163,10 +163,12 @@ function FaceOff({ stories, openStory }: { stories: FrontPageStory[]; openStory:
           />
         </div>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-          <p className="text-sm text-muted-foreground">
-            The words in <span className="font-semibold text-foreground">white</span> are what sets
-            each headline apart.
-          </p>
+          {contrastingHeadlines(story, 2).length > 1 && (
+            <p className="text-sm text-muted-foreground">
+              In <span className="font-semibold text-foreground">white</span>: wording the other
+              headlines here don&apos;t use.
+            </p>
+          )}
           <StoryLink
             story={story}
             onOpen={openStory}
@@ -177,27 +179,6 @@ function FaceOff({ stories, openStory }: { stories: FrontPageStory[]; openStory:
         </div>
       </article>
     </div>
-  )
-}
-
-function Brief({ title, digest }: { title: string; digest: CategoryDigest }) {
-  return (
-    <section aria-labelledby="brief-title">
-      <Heading id="brief-title">{title}</Heading>
-      <div className="mt-4 rounded-xl border bg-card p-4 sm:p-6">
-        {digest.lede && <p className="max-w-[70ch] text-lg leading-snug font-medium">{digest.lede}</p>}
-        {digest.takeaways.length > 0 && (
-          <ul className="mt-4 grid gap-x-8 gap-y-3 md:grid-cols-3">
-            {digest.takeaways.map((item) => (
-              <li key={item} className="border-t pt-3 text-muted-foreground">
-                {item}
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="mt-4 text-sm text-muted-foreground">Written by AI from today&apos;s stories.</p>
-      </div>
-    </section>
   )
 }
 
@@ -281,6 +262,8 @@ export default function HeadlinesView({
   topic,
   stories,
   digest,
+  chosenId,
+  chooseStory,
   openStory,
   selectTopic,
 }: FrontPageViewProps) {
@@ -298,9 +281,14 @@ export default function HeadlinesView({
     <div className="gutter space-y-10 pt-6">
       <section aria-labelledby="top-stories" className="space-y-4">
         <Heading id="top-stories">Top stories</Heading>
-        <FaceOff stories={first} openStory={openStory} />
+        <FaceOff
+          stories={first}
+          chosenId={chosenId}
+          chooseStory={chooseStory}
+          openStory={openStory}
+        />
       </section>
-      {digest && <Brief title={topic ? `${topic} in brief` : 'Today in brief'} digest={digest} />}
+      {digest && <Brief topic={topic} digest={digest} />}
       {topic
         ? rest.length > 0 && <Section title={`More in ${topic}`} stories={rest} openStory={openStory} />
         : sections

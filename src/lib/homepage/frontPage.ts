@@ -160,7 +160,7 @@ export function toFrontPage(data: HomepageData, now = Date.now()): FrontPage {
         storyOutlets.add(outlet.slug)
         outlets.add(outlet.slug)
         return {
-          title: article.title,
+          title: withoutOutletSuffix(article.title, [outlet.name]),
           url: article.url,
           outlet: outlet.name,
           at: article.publishedAt,

@@ -13,6 +13,9 @@ export interface FrontPageViewProps {
   /** The stories to show, most important first; at least one. */
   stories: FrontPageStory[]
   digest?: CategoryDigest
+  /** The story the reader picked to look at in the view; '' until they do. */
+  chosenId: string
+  chooseStory: (id: string) => void
   openStory: (id: string) => void
   selectTopic: (topic: string) => void
 }

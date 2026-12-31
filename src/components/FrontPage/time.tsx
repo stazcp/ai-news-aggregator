@@ -59,19 +59,3 @@ export function TimeAgo({ iso }: { iso: string }) {
   })
   return <time dateTime={iso}>{nowMs ? relativeTime(iso, nowMs) : fallback}</time>
 }
-
-/** The reader's own date, long form. Empty (but holding its line) until live. */
-export function Today() {
-  const nowMs = useNow()
-  return (
-    <span className="inline-block min-h-[1lh]">
-      {nowMs
-        ? new Date(nowMs).toLocaleDateString('en-US', {
-            weekday: 'long',
-            month: 'long',
-            day: 'numeric',
-          })
-        : null}
-    </span>
-  )
-}

@@ -5,6 +5,7 @@ import type { FrontPage } from '@/lib/homepage/frontPage'
 import { cn } from '@/lib/utils'
 import { isModified } from './StoryLink'
 import { TimeAgo } from './time'
+import { useLinkTo } from './useUrlParam'
 import type { FrontPageView } from './views/types'
 
 export function Header({
@@ -59,6 +60,37 @@ export function Header({
   )
 }
 
+function TopicLink({
+  topic,
+  current,
+  onSelect,
+}: {
+  topic: string
+  current: boolean
+  onSelect: (topic: string) => void
+}) {
+  const href = useLinkTo('topic', topic)
+  return (
+    <a
+      href={href}
+      aria-current={current ? 'page' : undefined}
+      onClick={(event) => {
+        if (isModified(event)) return
+        event.preventDefault()
+        onSelect(topic)
+      }}
+      className={cn(
+        'flex h-11 items-center rounded-md border px-3.5 text-sm font-medium sm:h-9',
+        current
+          ? 'border-primary bg-primary text-primary-foreground'
+          : 'border-border/60 hover:bg-card'
+      )}
+    >
+      {topic || 'Top stories'}
+    </a>
+  )
+}
+
 export function TopicNav({
   topics,
   active,
@@ -68,7 +100,7 @@ export function TopicNav({
   active: string
   onSelect: (topic: string) => void
 }) {
-  const activeRef = useRef<HTMLAnchorElement>(null)
+  const activeRef = useRef<HTMLLIElement>(null)
   // A topic opened from a link can sit outside the visible part of the row
   useEffect(() => {
     if (active) activeRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'center' })
@@ -77,31 +109,11 @@ export function TopicNav({
   return (
     <nav aria-label="Topics" className="sticky top-0 z-20 bg-background/95 backdrop-blur-sm">
       <ul className="gutter no-scrollbar flex gap-2 overflow-x-auto py-2.5 lg:justify-center">
-        {['', ...topics].map((topic) => {
-          const current = topic === active
-          return (
-            <li key={topic} className="shrink-0">
-              <a
-                ref={current ? activeRef : undefined}
-                href={topic ? `/?topic=${encodeURIComponent(topic)}` : '/'}
-                aria-current={current ? 'page' : undefined}
-                onClick={(event) => {
-                  if (isModified(event)) return
-                  event.preventDefault()
-                  onSelect(topic)
-                }}
-                className={cn(
-                  'flex h-11 items-center rounded-md border px-3.5 text-sm font-medium sm:h-9',
-                  current
-                    ? 'border-primary bg-primary text-primary-foreground'
-                    : 'border-border/60 hover:bg-card'
-                )}
-              >
-                {topic || 'Top stories'}
-              </a>
-            </li>
-          )
-        })}
+        {['', ...topics].map((topic) => (
+          <li key={topic} ref={topic === active ? activeRef : undefined} className="shrink-0">
+            <TopicLink topic={topic} current={topic === active} onSelect={onSelect} />
+          </li>
+        ))}
       </ul>
     </nav>
   )

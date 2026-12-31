@@ -7,30 +7,47 @@ import type { FrontPageReport, FrontPageStory } from './frontPage'
 
 const STOP = new Set(
   ('a an and are as at be been but by for from had has have he her his how if in into is it its ' +
-    'more new no not of off on or our out over says say said she so than that the their them they this ' +
-    'to up us was we were what when where which who why will with you your after before amid ' +
+    'more new of off on or our out over says say said she so than that the their them they this ' +
+    'to us was we were what when where which who why will with you your after before amid ' +
     'about against could would may might can live update updates watch video exclusive report ' +
     'reports now here just via').split(' ')
 )
 // Republishes other outlets' headlines with their names attached
 const NOT_AN_OUTLETS_OWN_WORDS = new Set(['Techmeme', 'AllSides'])
 const MAX_LENGTH = 120
+/** Headlines further apart than this can tell of different facts. */
+const STAGE_MS = 6 * 3_600_000
+/** Below this difference, two headlines are the same one with a word changed. */
+const MIN_GAP = 0.25
 
 const WORD = /[\p{L}\p{N}$€£][\p{L}\p{N}.,$€£%'’-]*/gu
 
-/** A word as it is compared: lower case, "Snap's" as "snap"; '' for one that says nothing. */
-function wordKey(raw: string): string {
+const NUMBERS = 'one two three four five six seven eight nine ten'.split(' ')
+const AMOUNT = /^([$€£]?\d[\d.,]*)-?(m|mn|million|b|bn|billion|tn|trillion)$/
+const UNITS: Record<string, string> = { m: 'million', b: 'billion', t: 'trillion' }
+
+/**
+ * What a word is compared by, so that spelling is not taken for a different
+ * telling: "Snap's" is snap, "harms" harm, "two" 2, "$500M" $500 and million.
+ * Nothing for a word that says nothing by itself.
+ */
+function wordKeys(raw: string): string[] {
   const word = raw
     .toLowerCase()
     .replace(/’/g, "'")
     .replace(/[.,'-]+$/, '')
     .replace(/'s$/, '')
-  return word.length > 1 && !STOP.has(word) ? word : ''
+  const amount = word.match(AMOUNT)
+  if (amount) return [amount[1], UNITS[amount[2][0]]]
+  if (NUMBERS.includes(word)) return [String(NUMBERS.indexOf(word) + 1)]
+  if (STOP.has(word) || (word.length < 2 && !/\d/.test(word))) return []
+  if (word.length > 4 && word.endsWith('ies')) return [`${word.slice(0, -3)}y`]
+  return [word.length > 3 && /[^su]s$/.test(word) ? word.slice(0, -1) : word]
 }
 
 /** The words that say what a headline is about. */
 const tellingWords = (title: string) =>
-  new Set((title.match(WORD) ?? []).map(wordKey).filter(Boolean))
+  new Set((title.match(WORD) ?? []).flatMap(wordKeys))
 
 /** Each outlet's newest headline in its own words, newest first. */
 function ownHeadlines(story: FrontPageStory): FrontPageReport[] {
@@ -77,6 +94,16 @@ function onTopic(story: FrontPageStory): Candidate[] {
 }
 
 /**
+ * Headlines from the same stage of the story. Set beside a newer one, an old
+ * headline ("2 dead", then "8 dead") would pass for a different telling.
+ */
+function sameStage(story: FrontPageStory): Candidate[] {
+  const all = onTopic(story)
+  const newest = Math.max(...all.map(({ report }) => Date.parse(report.at)))
+  return all.filter(({ report }) => !(newest - Date.parse(report.at) > STAGE_MS))
+}
+
+/**
  * Up to `count` headlines from different outlets, chosen for how differently
  * they are worded: from each other, and from `shown` when a headline is already
  * on screen. Without one, the first is the most typical.
@@ -86,7 +113,7 @@ export function contrastingHeadlines(
   count: number,
   shown?: string
 ): FrontPageReport[] {
-  const pool = onTopic(story)
+  const pool = sameStage(story)
   if (pool.length === 0) return story.reports.slice(0, 1)
   const chosen = shown ? [] : [pool[0]]
   const seen = shown ? [tellingWords(shown)] : [pool[0].words]
@@ -97,21 +124,29 @@ export function contrastingHeadlines(
         gap: Math.min(...seen.map((words) => difference(item.words, words))),
       }))
       .sort((a, b) => b.gap - a.gap)
-    if (next.gap === 0) break
+    if (next.gap < MIN_GAP) break
     chosen.push(next.item)
     seen.push(next.item.words)
   }
   return chosen.map(({ report }) => report)
 }
 
-/** How far a shorter headline's words may stray from the story's own title. */
-const MAX_STRAY = 0.65
+const NEGATION = /\b(no|not|never|without|\p{L}+n['’]t)\b/iu
 
-/** The shortest headline that still says what the story's title says, for tight spaces. */
+/**
+ * The shortest headline that says what the story's title says, for tight
+ * spaces. It may leave words out but not bring its own: one new word is enough
+ * to say the opposite ("access cut", "access restored").
+ */
 export function briefHeadline(story: FrontPageStory): string {
   const title = tellingWords(story.title)
   return onTopic(story)
-    .filter(({ words }) => words.size >= 3 && difference(words, title) <= MAX_STRAY)
+    .filter(
+      ({ report, words }) =>
+        words.size >= 3 &&
+        [...words].every((word) => title.has(word)) &&
+        NEGATION.test(report.title) === NEGATION.test(story.title)
+    )
     .reduce((best, { report }) => (report.title.length < best.length ? report.title : best), story.title)
 }
 
@@ -123,6 +158,8 @@ export interface HeadlinePart {
 
 /** Each headline cut into the wording it shares with the others and its own. */
 export function markOwnWords(titles: string[]): HeadlinePart[][] {
+  // With nothing to compare it to, a headline is all its own
+  if (titles.length === 1) return [[{ text: titles[0], own: true }]]
   const words = titles.map(tellingWords)
   return titles.map((title, i) => {
     const isOwn = (key: string) => !words.some((other, j) => j !== i && other.has(key))
@@ -137,14 +174,14 @@ export function markOwnWords(titles: string[]): HeadlinePart[][] {
     }
     let gapIsSmall = false
     for (const match of title.matchAll(WORD)) {
-      const key = wordKey(match[0])
+      const keys = wordKeys(match[0])
       const gap = title.slice(from, match.index)
       from = match.index + match[0].length
-      if (!key) {
+      if (keys.length === 0) {
         add(gap + match[0], false)
         continue
       }
-      const own = isOwn(key)
+      const own = keys.some(isOwn)
       add(gap, false)
       const [before, between] = parts.slice(-2)
       if (own && gapIsSmall && before?.own && between && !between.own) {

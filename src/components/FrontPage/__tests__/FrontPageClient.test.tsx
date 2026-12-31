@@ -88,7 +88,7 @@ beforeEach(() => {
 const stories = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => story(n, n % 2 ? 'World' : 'Technology'))
 
 describe('FrontPageClient', () => {
-  it('shows every story once and says what the site is, without any request', async () => {
+  it('shows every story and says what the site is, without any request', async () => {
     show(page(stories, { digest: { lede: 'The day.', takeaways: [] } }))
     for (const { title } of stories) expect(screen.getAllByText(title).length).toBeGreaterThan(0)
     expect(screen.getByRole('heading', { level: 1, name: 'Same story, different headlines' })).toBeTruthy()
@@ -203,7 +203,11 @@ describe('views', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Bubbles' }))
     expect(window.location.search).toBe('?topic=World&view=bubbles')
     const bubbles = within(screen.getByRole('list', { name: /most covered first/ }))
-    expect(bubbles.getAllByRole('link')).toHaveLength(4)
+    expect(bubbles.getAllByRole('button')).toHaveLength(4)
+    // The way out of the view and into a new tab stays in it
+    expect(screen.getByRole('link', { name: 'Technology' }).getAttribute('href')).toBe(
+      '/?topic=Technology&view=bubbles'
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Headlines' }))
     expect(window.location.search).toBe('?topic=World')
     expect(mockFetch).not.toHaveBeenCalled()
@@ -213,8 +217,12 @@ describe('views', () => {
     window.history.replaceState(null, '', '/?view=bubbles')
     wide(true)
     const view = show(page(stories))
-    fireEvent.click(screen.getByRole('link', { name: /^Headline 3/ }))
+    // A click without a pointer, as from the keyboard, takes focus along
+    fireEvent.click(screen.getByRole('button', { name: /^Headline 3/ }))
     expect(screen.getByRole('complementary').textContent).toContain('Short 3.')
+    expect(document.activeElement?.textContent).toBe('Headline 3')
+    fireEvent.click(screen.getByRole('button', { name: 'Back to the bubbles' }))
+    expect(document.activeElement?.textContent).toContain('Headline 3, 2 outlets')
     expect(screen.queryByRole('dialog')).toBeNull()
     view.unmount()
 
@@ -251,6 +259,14 @@ describe('refreshing', () => {
     const button = await screen.findByRole('button', { name: 'Show new stories' })
     expect(onScreen('Headline 99')).toBe(false)
     fireEvent.click(button)
+    expect(onScreen('Headline 99')).toBe(true)
+  })
+
+  it('offers them instead to a reader who has chosen a story to compare', async () => {
+    mockFetch.mockResolvedValue(json(newer()))
+    show(old())
+    fireEvent.click(screen.getByRole('button', { name: 'Headline 3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show new stories' }))
     expect(onScreen('Headline 99')).toBe(true)
   })
 

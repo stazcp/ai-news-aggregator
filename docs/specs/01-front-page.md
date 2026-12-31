@@ -38,15 +38,15 @@ Measured on the live site on 2026-12-31.
 ### Look
 
 - Dark steel, one look for everyone: the colours, cards and type the site already had.
-- **Headlines (default).** The top 5 stories take turns in a comparison of up to 4 outlets' headlines. What sets each headline apart is white; what it shares with the others is grey. Below, each topic shows its first 6 stories, each with 2 contrasting headlines, and one link to all of them.
-- **Bubbles.** One bubble per story, its area growing with the number of outlets, the story's picture behind the words. On a wide screen a pressed bubble shows its story beside the others; on a phone it opens it. The 24 most covered stories are bubbles, the rest a list.
+- **Headlines (default).** The top 5 stories take turns in a comparison of up to 4 outlets' headlines. Wording only one of them uses is white; what they share is grey. Each says when it was published. Below, each topic shows its first 6 stories, each with 2 contrasting headlines, and one link to all of them.
+- **Bubbles.** One bubble per story, its area growing with the number of outlets, the story's picture behind the words. The most covered are on top. On a wide screen a pressed bubble shows its story beside the others; on a phone it opens it. The 24 most covered stories are bubbles, the rest a list.
 - A switch at the top changes the look and keeps the topic. The address carries it (`?view=bubbles`).
 - Works from 360 px wide. Topics scroll sideways on a phone.
 
 ### Looks are swappable
 
 - `useFrontPage` holds everything the page knows and does: stories, topic, open story, refreshing, the address. It has no opinion on looks.
-- A look is one component in `src/components/FrontPage/views/` that gets stories and two actions (open a story, choose a topic). It does not fetch or read the address.
+- A look is one component in `src/components/FrontPage/views/` that gets stories and three actions (pick a story to look at, open one, choose a topic). It does not fetch or read the address.
 - Adding a look is one component and one entry in `views/index.ts`, which also adds it to the switch. The first entry is the default.
 - Choosing which headlines to compare, shortening them and packing bubbles are plain functions in `src/lib/homepage/`, tested on their own and usable by any look.
 
@@ -54,6 +54,8 @@ Measured on the live site on 2026-12-31.
 
 - By word overlap, with no AI: start from the most typical headline, then add the one that differs most. One headline per outlet, in the outlet's own words.
 - A headline that shares too little with the others is about something else and is left out.
+- Only headlines within 6 hours of the newest are compared. An older one ("2 dead", then "8 dead") would pass for a different telling.
+- A shorter headline may stand in for a story's title only if it adds no word of its own, so it can't contradict it.
 - It compares wording only. It says nothing about bias; that is 04.
 
 ### Reading a story

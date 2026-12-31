@@ -2,6 +2,7 @@
 
 import type { MouseEvent, ReactNode } from 'react'
 import type { FrontPageStory } from '@/lib/homepage/frontPage'
+import { useLinkTo } from './useUrlParam'
 
 /** True for a click that should open a new tab or window instead. */
 export const isModified = (event: MouseEvent) =>
@@ -11,26 +12,23 @@ export const isModified = (event: MouseEvent) =>
 export default function StoryLink({
   story,
   onOpen,
-  current,
   className,
   children,
 }: {
   story: FrontPageStory
   onOpen: (id: string) => void
-  /** This story is the one being shown. */
-  current?: boolean
   className?: string
   children: ReactNode
 }) {
+  const href = useLinkTo('story', story.id)
   return (
     <a
-      href={`/?story=${encodeURIComponent(story.id)}`}
+      href={href}
       onClick={(event) => {
         if (isModified(event)) return
         event.preventDefault()
         onOpen(story.id)
       }}
-      aria-current={current || undefined}
       className={className}
     >
       {children}
