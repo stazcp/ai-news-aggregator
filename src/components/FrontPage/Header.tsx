@@ -24,21 +24,21 @@ export function Header({
   return (
     <header>
       <div className="gutter flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-4">
-        <p className="font-semibold">AI News Aggregator</p>
+        <p className="display text-sm">AI News Aggregator</p>
         <div className="flex items-center gap-5">
           {page && (
             <span className="hidden text-sm text-muted-foreground sm:inline">
               Updated <TimeAgo iso={page.lastUpdated} />
             </span>
           )}
-          <div role="group" aria-label="View" className="flex rounded-lg border bg-card p-1">
+          <div role="group" aria-label="View" className="flex border-2 border-foreground">
             {views.map(({ id, label }) => (
               <button
                 key={id}
                 type="button"
                 aria-pressed={id === active.id}
                 onClick={() => onSelectView(id)}
-                className="h-9 cursor-pointer rounded-md px-3.5 text-sm font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                className="h-10 cursor-pointer px-3 text-sm font-bold hover:text-hot aria-pressed:bg-foreground aria-pressed:text-background"
               >
                 {label}
               </button>
@@ -46,12 +46,17 @@ export function Header({
           </div>
         </div>
       </div>
-      <div className="gutter pt-6 pb-6 text-center sm:pt-10 sm:pb-7">
-        <h1 className="text-[2.6rem] leading-[1.05] font-extrabold tracking-tight text-balance sm:text-6xl lg:text-7xl">
-          {topic || active.title}
+      <div className="gutter pt-6 pb-6 sm:pt-12 sm:pb-9">
+        <h1 className="display text-[clamp(2.35rem,10.6vw,7.25rem)] leading-[0.92]">
+          {topic || (
+            <>
+              <span className="block text-muted-foreground">{active.title[0]} </span>
+              <span className="block">{active.title[1]}</span>
+            </>
+          )}
         </h1>
         {page && page.stories.length > 0 && (
-          <p className="mx-auto mt-4 max-w-[62ch] text-lg text-balance text-muted-foreground">
+          <p className="mt-5 max-w-[58ch] text-lg text-pretty text-muted-foreground sm:mt-7">
             {active.intro(page)}
           </p>
         )}
@@ -80,10 +85,8 @@ function TopicLink({
         onSelect(topic)
       }}
       className={cn(
-        'flex h-11 items-center rounded-md border px-3.5 text-sm font-medium sm:h-9',
-        current
-          ? 'border-primary bg-primary text-primary-foreground'
-          : 'border-border/60 hover:bg-card'
+        'flex h-12 items-center border-b-4 border-transparent pt-1 text-[0.95rem] font-bold -outline-offset-2',
+        current ? 'border-b-hot' : 'text-muted-foreground hover:text-foreground'
       )}
     >
       {topic || 'Top stories'}
@@ -107,8 +110,8 @@ export function TopicNav({
   }, [active])
 
   return (
-    <nav aria-label="Topics" className="sticky top-0 z-20 bg-background/95 backdrop-blur-sm">
-      <ul className="gutter no-scrollbar flex gap-2 overflow-x-auto py-2.5 lg:justify-center">
+    <nav aria-label="Topics" className="sticky top-0 z-20 border-y bg-background">
+      <ul className="gutter no-scrollbar flex gap-6 overflow-x-auto">
         {['', ...topics].map((topic) => (
           <li key={topic} ref={topic === active ? activeRef : undefined} className="shrink-0">
             <TopicLink topic={topic} current={topic === active} onSelect={onSelect} />

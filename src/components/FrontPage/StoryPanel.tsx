@@ -45,7 +45,7 @@ function StoryBody({
         <span aria-hidden> · </span>
         Latest report <TimeAgo iso={story.updatedAt} />
       </p>
-      <h2 id="story-title" tabIndex={-1} className="outline-none mt-1.5 text-3xl font-bold leading-[1.1] tracking-tight text-balance sm:text-4xl">
+      <h2 id="story-title" tabIndex={-1} className="outline-none mt-1.5 display text-3xl leading-[1.02] sm:text-5xl">
         {story.title}
       </h2>
       {summary ? (
@@ -69,7 +69,7 @@ function StoryBody({
       />
 
       <section aria-labelledby="story-reports" className="mt-9">
-        <h3 id="story-reports" className="text-xl font-bold tracking-tight">
+        <h3 id="story-reports" className="display text-2xl">
           {plural(story.reports.length, 'report')} from {plural(story.outletCount, 'outlet')}
         </h3>
         <ul ref={listRef} className="mt-3">
@@ -103,7 +103,7 @@ function StoryBody({
           <button
             type="button"
             onClick={() => setShowAll(true)}
-            className="mt-2 min-h-11 w-full cursor-pointer rounded-md border border-input font-semibold hover:bg-muted"
+            className="mt-2 min-h-11 w-full cursor-pointer border-2 border-foreground font-bold hover:bg-foreground hover:text-background"
           >
             Show {plural(groups.length - shown.length, 'more outlet')}
           </button>
@@ -112,7 +112,7 @@ function StoryBody({
 
       {related.length > 0 && (
         <section aria-labelledby="story-related" className="mt-9">
-          <h3 id="story-related" className="text-xl font-bold tracking-tight">
+          <h3 id="story-related" className="display text-2xl">
             Related stories
           </h3>
           <ul className="mt-3">
@@ -187,7 +187,7 @@ export default function StoryPanel({
       onClick={(event) => {
         if (pressedBackdrop.current && event.target === event.currentTarget) onClose()
       }}
-      className="story-panel fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-3xl overflow-y-auto overscroll-contain bg-background text-foreground"
+      className="story-panel fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-3xl overflow-y-auto overscroll-contain border-l-4 border-hot bg-background text-foreground"
     >
       {story && (
         <div className="min-h-full">

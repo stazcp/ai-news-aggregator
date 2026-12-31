@@ -99,25 +99,25 @@ function Preview({
   return (
     <aside
       aria-label="Chosen story"
-      className="sticky top-18 hidden flex-col gap-4 rounded-xl border bg-card p-6 lg:flex"
+      className="sticky top-18 hidden flex-col gap-4 border-t-4 border-hot bg-card p-6 lg:flex"
     >
       <h2
         ref={headingRef}
         tabIndex={-1}
-        className="text-2xl leading-tight font-semibold tracking-tight text-balance outline-none"
+        className="display text-3xl leading-[1.04] outline-none"
       >
         {story.title}
       </h2>
       {story.short && <p className="text-muted-foreground">{story.short}</p>}
-      <h3 className="mt-1 font-semibold">How outlets put it</h3>
-      <ul className="space-y-2.5">
+      <h3 className="mt-1 font-bold">How outlets put it</h3>
+      <ul className="space-y-1">
         {quotes.map((report) => (
           <li key={report.url}>
             <a
               href={report.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="block rounded-lg border bg-muted px-4 py-3 leading-snug hover:border-muted-foreground"
+              className="block bg-muted px-4 py-3 leading-snug hover:bg-secondary"
             >
               <span className="block text-sm font-semibold">
                 {report.outlet}
@@ -135,7 +135,7 @@ function Preview({
       <StoryLink
         story={story}
         onOpen={openStory}
-        className="flex min-h-11 items-center justify-center rounded-md bg-primary font-semibold text-primary-foreground hover:bg-foreground"
+        className="flex min-h-12 items-center justify-center bg-hot font-bold text-background hover:bg-foreground"
       >
         Summary and all {plural(story.outletCount, 'outlet')}
       </StoryLink>
@@ -163,10 +163,10 @@ function Backdrop({ story, size }: { story: FrontPageStory; size: number }) {
         alt=""
         fill
         sizes={`${Math.ceil(size)}px`}
-        className="object-cover"
+        className="object-cover contrast-125 grayscale"
         onError={() => setFailed(failed + 1)}
       />
-      <span className="absolute inset-0 bg-[#0f1419]/72 transition-colors group-hover:bg-[#0f1419]/60" />
+      <span className="absolute inset-0 bg-[#0f1419]/70 transition-colors group-hover:bg-[#0f1419]/60" />
     </>
   )
 }
@@ -192,7 +192,7 @@ export default function BubblesView({
   const others = stories.filter((s) => !inBubbles.has(s.id))
 
   return (
-    <div className="gutter pt-6">
+    <div className="gutter pt-8">
       <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,21rem)] xl:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
         <ul
           ref={mapRef}
@@ -200,12 +200,15 @@ export default function BubblesView({
           className="relative"
           style={{ height }}
         >
-          {bubbles.map(({ story: s, circle: { x, y, r }, words, text }) => {
-            const className =
-              'group relative flex size-full cursor-pointer items-center justify-center overflow-hidden rounded-full border bg-card text-center font-semibold hover:border-muted-foreground aria-pressed:border-3 aria-pressed:border-foreground'
+          {bubbles.map(({ story: s, circle: { x, y, r }, words, text }, i) => {
+            const top = i === 0
+            const className = cn(
+              'group relative flex size-full cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 text-center font-bold transition-transform hover:scale-104 aria-pressed:border-4 aria-pressed:border-foreground motion-reduce:transition-none',
+              top ? 'border-hot bg-hot text-background' : 'bg-card hover:border-hot'
+            )
             const content = (
               <>
-                <Backdrop story={s} size={r * 2} />
+                {!top && <Backdrop story={s} size={r * 2} />}
                 <span
                   className={cn('relative leading-[1.1]', text ? 'whitespace-pre' : 'line-clamp-5 px-[12%]')}
                   style={{ fontSize: text?.size ?? MIN_TEXT }}
@@ -218,8 +221,14 @@ export default function BubblesView({
             return (
               <li
                 key={s.id}
-                className="absolute"
-                style={{ left: x - r, top: y - r, width: r * 2, height: r * 2 }}
+                className="bubble-in absolute hover:z-1"
+                style={{
+                  left: x - r,
+                  top: y - r,
+                  width: r * 2,
+                  height: r * 2,
+                  animationDelay: `${i * 18}ms`,
+                }}
               >
                 {isDesktop ? (
                   <button
@@ -261,7 +270,7 @@ export default function BubblesView({
 
       {others.length > 0 && (
         <section aria-labelledby="more-stories" className="mt-12">
-          <h2 id="more-stories" className="text-xl font-semibold">
+          <h2 id="more-stories" className="display text-2xl sm:text-3xl">
             {plural(others.length, 'more story', 'more stories')}
           </h2>
           <ul className="mt-3 grid gap-x-8 sm:grid-cols-2 lg:grid-cols-3">

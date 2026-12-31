@@ -37,8 +37,8 @@ Measured on the live site on 2026-12-31.
 
 ### Look
 
-- Dark steel, one look for everyone: the colours, cards and type the site already had.
-- **Headlines (default).** The top 5 stories take turns in a comparison of up to 4 outlets' headlines. Wording only one of them uses is white; what they share is grey. Each says when it was published. Below, each topic shows its first 6 stories, each with 2 contrasting headlines, and one link to all of them.
+- Dark steel, one look for everyone, with an edge: wide heavy headlines, square corners, and one loud colour (`--hot`) for what is active and what matters most.
+- **Headlines (default).** The top 5 stories take turns in a comparison of up to 4 outlets' headlines. Wording only one of them uses is picked out as with a marker; what they share is grey. Each says when it was published. Below, each topic shows its first 6 stories, each with 2 contrasting headlines, and one link to all of them.
 - **Bubbles.** One bubble per story, its area growing with the number of outlets, the story's picture behind the words. The most covered are on top. On a wide screen a pressed bubble shows its story beside the others; on a phone it opens it. The 24 most covered stories are bubbles, the rest a list.
 - A switch at the top changes the look and keeps the topic. The address carries it (`?view=bubbles`).
 - Works from 360 px wide. Topics scroll sideways on a phone.

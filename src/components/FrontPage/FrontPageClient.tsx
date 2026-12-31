@@ -10,7 +10,7 @@ import { useFrontPage } from './useFrontPage'
 import { VIEWS } from './views'
 
 const buttonClass =
-  'min-h-11 cursor-pointer rounded-md bg-primary px-5 font-semibold text-primary-foreground'
+  'min-h-11 cursor-pointer bg-hot px-5 font-bold text-background'
 
 function Loading({ notReady }: { notReady: boolean }) {
   return (
@@ -31,7 +31,7 @@ function Loading({ notReady }: { notReady: boolean }) {
 function Message({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="gutter py-16">
-      <h2 className="text-3xl font-bold tracking-tight">{title}</h2>
+      <h2 className="display text-3xl">{title}</h2>
       <div className="mt-3 max-w-[60ch]">{children}</div>
     </div>
   )
@@ -62,7 +62,7 @@ export default function FrontPageClient({ initial }: { initial?: FrontPage }) {
       )}
 
       {front.hasNewStories && (
-        <div role="status" className="pointer-events-none sticky top-14 z-20 flex h-0 justify-center">
+        <div role="status" className="pointer-events-none sticky top-13 z-20 flex h-0 justify-center">
           <button
             type="button"
             onClick={() => {
