@@ -1,3 +1,5 @@
+> **Superseded.** The current plan is in [`docs/specs/`](docs/specs/README.md). This document is kept for its background on narrative divergence.
+
 # Narrative Intelligence — Revised Execution Plan (v2)
 
 This document defines the **pragmatic path** from current state → ship-worthy product.

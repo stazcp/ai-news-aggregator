@@ -301,9 +301,4 @@ This project is licensed under the MIT License.
 
 ## 🧭 Roadmap
 
-- **Premium follow‑up Q&A on AI summaries**: Allow authenticated premium users to ask follow‑up questions about a cluster or article summary.
-  - UI: Inline Q&A input beneath each summary with streaming responses; preserves compact state until expanded.
-  - Context: Pass the generated summary and cluster/article context to the LLM for grounded Q&A.
-  - Controls: Rate limiting, token usage caps, and moderation.
-  - Auth/Z: Gate via plan check; store short conversation history for continuity.
-  - Observability: Log Q&A usage and feedback for iterative improvements.
+The plan and one spec per feature are in [`docs/specs/`](docs/specs/README.md).
