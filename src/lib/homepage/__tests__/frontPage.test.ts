@@ -18,7 +18,12 @@ function article(source: string, category: string, extra: Partial<Article> = {})
   }
 }
 
-function cluster(id: string, title: string, articles: Article[], extra: Partial<StoryCluster> = {}) {
+function cluster(
+  id: string,
+  title: string,
+  articles: Article[],
+  extra: Partial<StoryCluster> = {}
+) {
   return { id, clusterTitle: title, articleIds: articles.map((a) => a.id), articles, ...extra }
 }
 
@@ -61,7 +66,12 @@ describe('toFrontPage', () => {
   it('puts every story in exactly one topic, busiest first, uncategorised last', () => {
     const page = toFrontPage(
       data([
-        cluster('st-1', 'One', [article('A', ''), article('B', ''), article('C', ''), article('D', '')]),
+        cluster('st-1', 'One', [
+          article('A', ''),
+          article('B', ''),
+          article('C', ''),
+          article('D', ''),
+        ]),
         cluster('st-2', 'Two', [article('A', 'Technology')]),
         cluster('st-3', 'Three', [article('A', 'World News'), article('B', 'World News')]),
         cluster('st-4', 'Four', [article('A', 'Technology'), article('B', 'Technology')]),
@@ -102,7 +112,10 @@ describe('toFrontPage', () => {
           'One',
           [
             article('Reuters', 'World', { urlToImage: good, imageWidth: 1200, imageHeight: 800 }),
-            article('BBC News', 'World', { urlToImage: 'https://img.example.com/tiny.jpg', imageWidth: 90 }),
+            article('BBC News', 'World', {
+              urlToImage: 'https://img.example.com/tiny.jpg',
+              imageWidth: 90,
+            }),
             article('UPI', 'World', { urlToImage: 'https://cdnph.upi.com/x.jpg' }),
           ],
           { imageUrls: ['https://placehold.co/600x400', good, 'javascript:alert(1)', 'not a url'] }
@@ -112,13 +125,97 @@ describe('toFrontPage', () => {
     expect(page.stories[0].images).toEqual([{ url: good, outlet: 'Reuters' }])
   })
 
+  describe('pictures', () => {
+    const url = (name: string) => `https://img.example.com/${name}.jpg`
+    const from = (source: string, name: string, extra: Partial<Article> = {}) =>
+      article(source, 'World', { urlToImage: url(name), ...extra })
+    const images = (articles: Article[], photoVerdicts = {}) =>
+      toFrontPage(data([cluster('st-1', 'One', articles)], { photoVerdicts })).stories[0].images
+
+    it('puts good ones first, another outlet before a second of the same, and leaves logos out', () => {
+      const articles = [
+        from('Reuters', 'logo'),
+        from('Reuters', 'blurry'),
+        from('BBC News', 'b1'),
+        from('BBC News', 'b2'),
+        from('CNBC', 'c'),
+      ]
+      const found = images(articles, { [url('logo')]: 'logo', [url('blurry')]: 'blurry' })
+      expect(found.map((i) => [i.url, !!i.small])).toEqual([
+        [url('b1'), false],
+        [url('c'), false],
+        [url('b2'), false],
+        [url('blurry'), true],
+      ])
+    })
+
+    it('goes by the measured size over the one the feed gives', () => {
+      const narrow = [from('UPI', 'x', { imageWidth: 300 })]
+      expect(images(narrow)[0].small).toBe(true)
+      expect(images(narrow, { [url('x')]: 'ok' })[0].small).toBeUndefined()
+    })
+
+    it('drops a picture that stories with nothing in common share', () => {
+      const shared = (a: string, b: string) =>
+        toFrontPage(
+          data([
+            cluster('st-1', a, [from('Reuters', 'same')]),
+            cluster('st-2', b, [from('Reuters', 'same')]),
+          ])
+        ).stories.map((s) => s.images.length)
+      expect(shared('Storm floods Florida coast', 'Chipmaker shares surge')).toEqual([0, 0])
+      expect(shared('Storm floods Florida coast', 'Florida storm cuts power')).toEqual([1, 1])
+    })
+  })
+
+  describe('the two headlines', () => {
+    const titled = (source: string, title: string, picture?: string) =>
+      article(source, 'World', {
+        title,
+        ...(picture && { urlToImage: `https://img.example.com/${picture}.jpg` }),
+      })
+    const only = (articles: Article[]) =>
+      toFrontPage(data([cluster('st-1', 'Snap to pay $350 million', articles)])).stories[0]
+
+    it('prefers outlets that each sent a picture, and credits each with its own', () => {
+      const story = only([
+        titled('Reuters', 'Snap to pay $350 million over teen addiction'),
+        titled('BBC News', 'Snap settles teen addiction claims for $350 million', 'bbc'),
+        titled('CNBC', 'Snap shares fall after $350 million teen settlement', 'cnbc'),
+      ])
+      expect(
+        story.sides
+          .map((s) => [story.reports[s.report].outlet, s.image?.match(/(\w+)\.jpg/)?.[1]])
+          .sort()
+      ).toEqual([
+        ['BBC News', 'bbc'],
+        ['CNBC', 'cnbc'],
+      ])
+    })
+
+    it('shows no picture when only one outlet sent one', () => {
+      const story = only([
+        titled('Reuters', 'Snap to pay $350 million over teen addiction'),
+        titled('BBC News', 'Snap settles teen addiction claims for $350 million', 'bbc'),
+      ])
+      expect(story.sides).toHaveLength(2)
+      expect(story.sides.some((s) => s.image)).toBe(false)
+    })
+
+    it('is empty with a single outlet', () => {
+      expect(only([titled('Reuters', 'Snap to pay $350 million')]).sides).toEqual([])
+    })
+  })
+
   it('keeps a related story only when the headlines share a telling word', () => {
     const page = toFrontPage(
       data([
         cluster('st-1', 'Snap faces payout over youth addiction claims', [article('A', 'World')], {
           relatedClusterIds: ['st-2', 'st-3', 'st-gone'],
         }),
-        cluster('st-2', 'Hyundai to pay settlement over fire-prone engines', [article('A', 'World')]),
+        cluster('st-2', 'Hyundai to pay settlement over fire-prone engines', [
+          article('A', 'World'),
+        ]),
         cluster('st-3', 'States weigh new rules after Snap payout', [article('A', 'World')]),
       ])
     )

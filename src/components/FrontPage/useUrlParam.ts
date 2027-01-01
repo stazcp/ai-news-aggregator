@@ -35,13 +35,9 @@ export function setUrl(changes: Record<string, string>, mode: 'push' | 'replace'
   window.dispatchEvent(new Event(CHANGED))
 }
 
-/** The address of a story or topic, for a link that opens in a new tab: it keeps the view. */
-export function useLinkTo(name: 'story' | 'topic', value: string): string {
-  const params = new URLSearchParams()
-  const view = useUrlParam('view')
-  if (value) params.set(name, value)
-  if (view) params.set('view', view)
-  return params.size > 0 ? `/?${params}` : '/'
+/** The address of a story or topic, for a link that opens in a new tab. */
+export function linkTo(name: 'story' | 'topic', value: string): string {
+  return value ? `/?${new URLSearchParams({ [name]: value })}` : '/'
 }
 
 /** One query parameter, '' when absent and in prebuilt HTML. */

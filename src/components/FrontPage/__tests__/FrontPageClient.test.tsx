@@ -5,6 +5,7 @@ import React from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import QueryProvider from '@/components/QueryProvider'
 import type { FrontPage, FrontPageStory } from '@/lib/homepage/frontPage'
+import { THEME_KEY, THEME_SCRIPT } from '@/lib/themes'
 import FrontPageClient from '../FrontPageClient'
 
 const mockFetch = jest.fn()
@@ -19,10 +20,21 @@ function story(n: number, topic: string, extra: Partial<FrontPageStory> = {}): F
     updatedAt: '2026-12-30T10:00:00.000Z',
     outletCount: 2,
     reports: [
-      { title: `Reuters report ${n}`, url: `https://example.com/${n}/r`, outlet: 'Reuters', at: '2026-12-30T10:00:00.000Z' },
-      { title: `BBC report ${n}`, url: `https://example.com/${n}/b`, outlet: 'BBC', at: '2026-12-30T09:00:00.000Z' },
+      {
+        title: `Reuters report ${n}`,
+        url: `https://example.com/${n}/r`,
+        outlet: 'Reuters',
+        at: '2026-12-30T10:00:00.000Z',
+      },
+      {
+        title: `BBC report ${n}`,
+        url: `https://example.com/${n}/b`,
+        outlet: 'BBC',
+        at: '2026-12-30T09:00:00.000Z',
+      },
     ],
     images: [],
+    sides: [{ report: 0 }, { report: 1 }],
     relatedIds: [],
     ...extra,
   }
@@ -51,8 +63,8 @@ const show = (initial?: FrontPage) =>
     </QueryProvider>
   )
 
-const storyLink = (n: number) => screen.getByRole('link', { name: `Headline ${n}` })
-/** A top story is on screen twice: in the row to choose from, and as the chosen one. */
+// A tile's name starts with the headline, or with the outlets when it has a picture
+const storyLink = (n: number) => screen.getByRole('link', { name: new RegExp(`Headline ${n}\\b`) })
 const onScreen = (title: string) => screen.queryAllByText(title).length > 0
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => ({
@@ -91,8 +103,8 @@ describe('FrontPageClient', () => {
   it('shows every story and says what the site is, without any request', async () => {
     show(page(stories, { digest: { lede: 'The day.', takeaways: [] } }))
     for (const { title } of stories) expect(screen.getAllByText(title).length).toBeGreaterThan(0)
-    expect(screen.getByRole('heading', { level: 1, name: 'Same story, different headlines' })).toBeTruthy()
-    expect(screen.getByText(/We group 16 reports from 2 outlets into 8 stories/)).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'The day in photos.' })).toBeTruthy()
+    expect(screen.getByText(/Open one to see how 2 outlets tell it/)).toBeTruthy()
     expect(screen.getByText('The day.')).toBeTruthy()
     await act(async () => {})
     expect(mockFetch).not.toHaveBeenCalled()
@@ -103,7 +115,7 @@ describe('FrontPageClient', () => {
     fireEvent.click(storyLink(6))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Full summary 6.')).toBeTruthy()
-    expect(within(dialog).getByRole('link', { name: /Reuters report 6/ })).toBeTruthy()
+    expect(within(dialog).getAllByRole('link', { name: /Reuters report 6/ })).toHaveLength(2)
     expect(window.location.search).toBe('?story=st-6')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
@@ -134,7 +146,9 @@ describe('FrontPageClient', () => {
     fireEvent.click(storyLink(6))
     expect(push).toHaveBeenCalledTimes(1)
     push.mockRestore()
-    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Close' }))
+    fireEvent.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Close' })
+    )
     await waitFor(() => expect(window.location.search).toBe(''))
   })
 
@@ -177,72 +191,102 @@ describe('FrontPageClient', () => {
   })
 })
 
-describe('views', () => {
-  const wide = (matches: boolean) => {
-    window.matchMedia = (() => ({
-      matches,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    })) as unknown as typeof window.matchMedia
-  }
+/** jsdom has no layout: give the swipe area a width and put it at a story. */
+function swipeTo(index: number) {
+  const rail = screen.getAllByRole('list').find((el) => el.className.includes('snap-x'))!
+  Object.defineProperty(rail, 'clientWidth', { value: 400, configurable: true })
+  rail.scrollLeft = index * 400
+  fireEvent.scroll(rail)
+}
+const allOutlets = () => screen.getByRole('link', { name: 'Summary and all 2 outlets' })
 
-  it('compares another story when one is chosen, without opening it', () => {
+describe('top stories', () => {
+  it('compares the story that was swiped to, without opening it', () => {
     show(page(stories))
-    fireEvent.click(screen.getByRole('button', { name: 'Headline 3' }))
-    expect(storyLink(3)).toBeTruthy()
+    expect(screen.getByRole('link', { name: /Reuters report 1/ })).toBeTruthy()
+    swipeTo(2)
     expect(screen.getByRole('link', { name: /Reuters report 3/ }).getAttribute('href')).toBe(
       'https://example.com/3/r'
     )
+    expect(allOutlets().getAttribute('href')).toBe('/?story=st-3')
     expect(window.location.search).toBe('')
   })
 
-  it('switches the look and keeps the topic and the stories', () => {
-    wide(true)
-    window.history.replaceState(null, '', '/?topic=World')
-    show(page(stories))
-    fireEvent.click(screen.getByRole('button', { name: 'Bubbles' }))
-    expect(window.location.search).toBe('?topic=World&view=bubbles')
-    const bubbles = within(screen.getByRole('list', { name: /most covered first/ }))
-    expect(bubbles.getAllByRole('button')).toHaveLength(4)
-    // The way out of the view and into a new tab stays in it
-    expect(screen.getByRole('link', { name: 'Technology' }).getAttribute('href')).toBe(
-      '/?topic=Technology&view=bubbles'
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Headlines' }))
-    expect(window.location.search).toBe('?topic=World')
-    expect(mockFetch).not.toHaveBeenCalled()
+  it('leaves the comparison out when every outlet says the same', () => {
+    show(page([story(1, 'World', { sides: [] }), story(2, 'World')]))
+    expect(screen.queryByText('Same story, two headlines')).toBeNull()
+    expect(allOutlets()).toBeTruthy()
   })
 
-  it('shows a pressed bubble beside the others on a wide screen, and opens it on a phone', async () => {
-    window.history.replaceState(null, '', '/?view=bubbles')
-    wide(true)
-    const view = show(page(stories))
-    // A click without a pointer, as from the keyboard, takes focus along
-    fireEvent.click(screen.getByRole('button', { name: /^Headline 3/ }))
-    expect(screen.getByRole('complementary').textContent).toContain('Short 3.')
-    expect(document.activeElement?.textContent).toBe('Headline 3')
-    fireEvent.click(screen.getByRole('button', { name: 'Back to the bubbles' }))
-    expect(document.activeElement?.textContent).toContain('Headline 3, 2 outlets')
-    expect(screen.queryByRole('dialog')).toBeNull()
-    view.unmount()
-
-    wide(false)
+  it('opens the page for an old link to a view that is gone', () => {
+    window.history.replaceState(null, '', '/?view=bubbles&topic=World')
     show(page(stories))
-    fireEvent.click(screen.getByRole('link', { name: /^Headline 3/ }))
-    expect(within(await screen.findByRole('dialog')).getByText('Full summary 3.')).toBeTruthy()
-    expect(window.location.search).toBe('?view=bubbles&story=st-3')
+    expect(onScreen('Headline 1')).toBe(true)
+    expect(onScreen('Headline 2')).toBe(false)
+  })
+})
+
+describe('pictures', () => {
+  const pictures = () =>
+    [...document.querySelectorAll('main img')].map((i) => i.getAttribute('src'))
+  const url = (name: string) => `https://img.example.com/${name}.jpg`
+  const has = (name: string) => pictures().some((src) => src?.includes(name))
+
+  it('tries the next picture when one fails, then tells the story in words', () => {
+    show(page([story(1, 'World', { images: [{ url: url('first') }, { url: url('second') }] })]))
+    const fail = () => fireEvent.error(document.querySelector('main img')!)
+    expect(has('first')).toBe(true)
+    fail()
+    expect(has('first')).toBe(false)
+    expect(has('second')).toBe(true)
+    fail()
+    expect(pictures()).toEqual([])
+    // Two outlets' headlines fill the frame
+    expect(screen.getAllByText('Reuters report 1').length).toBeGreaterThan(0)
   })
 
-  it('shows the default look for a view that does not exist', () => {
-    window.history.replaceState(null, '', '/?view=nonsense')
+  it('shows outlets with their own pictures only as a pair', () => {
+    const sides = [
+      { report: 0, image: url('r') },
+      { report: 1, image: url('b') },
+    ]
+    show(page([story(1, 'World', { sides })]))
+    expect(pictures()).toHaveLength(2)
+    fireEvent.error(document.querySelector('main img')!)
+    expect(pictures()).toEqual([])
+  })
+})
+
+describe('themes', () => {
+  afterEach(() => {
+    delete document.documentElement.dataset.theme
+    localStorage.clear()
+  })
+
+  it('starts with Radar, and remembers another', () => {
     show(page(stories))
-    expect(screen.getByRole('button', { name: 'Headlines' }).getAttribute('aria-pressed')).toBe('true')
+    const button = (name: string) => screen.getByRole('button', { name })
+    expect(button('Radar').getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(button('Terrain'))
+    expect(button('Terrain').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Radar').getAttribute('aria-pressed')).toBe('false')
+
+    delete document.documentElement.dataset.theme
+    new Function(THEME_SCRIPT)()
+    expect(document.documentElement.dataset.theme).toBe('terrain')
+  })
+
+  it('ignores a stored theme that does not exist', () => {
+    localStorage.setItem(THEME_KEY, 'neon')
+    new Function(THEME_SCRIPT)()
+    expect(document.documentElement.dataset.theme).toBeUndefined()
   })
 })
 
 describe('refreshing', () => {
   const old = () => page(stories, { generatedAt: Date.now() - 3 * HOUR })
-  const newer = () => page([story(99, 'World'), ...stories], { lastUpdated: '2026-12-30T17:00:00.000Z' })
+  const newer = () =>
+    page([story(99, 'World'), ...stories], { lastUpdated: '2026-12-30T17:00:00.000Z' })
 
   it('swaps in newer stories for a reader at the top of an old page', async () => {
     mockFetch.mockResolvedValue(json(newer()))
@@ -262,10 +306,10 @@ describe('refreshing', () => {
     expect(onScreen('Headline 99')).toBe(true)
   })
 
-  it('offers them instead to a reader who has chosen a story to compare', async () => {
+  it('offers them instead to a reader who has swiped to another story', async () => {
     mockFetch.mockResolvedValue(json(newer()))
     show(old())
-    fireEvent.click(screen.getByRole('button', { name: 'Headline 3' }))
+    swipeTo(2)
     fireEvent.click(await screen.findByRole('button', { name: 'Show new stories' }))
     expect(onScreen('Headline 99')).toBe(true)
   })
@@ -281,8 +325,8 @@ describe('refreshing', () => {
   it('fills in summaries written after the stories, without asking', async () => {
     setScroll(2000)
     const bare = old()
-    bare.stories = bare.stories.map((s) => ({ ...s, short: '' }))
-    mockFetch.mockResolvedValue(json(page(stories)))
+    bare.stories = bare.stories.map((s) => ({ ...s, short: '', sides: [] }))
+    mockFetch.mockResolvedValue(json(page(stories.map((s) => ({ ...s, sides: [] })))))
     show(bare)
     expect(screen.queryByText('Short 1.')).toBeNull()
     expect(await screen.findByText('Short 1.')).toBeTruthy()

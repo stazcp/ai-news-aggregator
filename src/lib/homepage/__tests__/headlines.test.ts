@@ -17,6 +17,7 @@ function story(title: string, reports: [outlet: string, headline: string, at?: s
       at,
     })),
     images: [],
+    sides: [],
     relatedIds: [],
   }
 }

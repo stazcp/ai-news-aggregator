@@ -1,58 +1,74 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
-/* One look, a camera feed at night: it does not follow the system's light setting. */
+/* Always dark: the themes do not follow the system's light setting. */
 @custom-variant dark (&);
 
+/*
+ * A theme is a set of colours and typefaces, nothing else: the layout is the
+ * same in all. Radar is the default. The list is in src/lib/themes.ts.
+ */
 :root {
   color-scheme: dark;
-  --radius: 0;
-
-  --background: #0c0d0e;
-  --foreground: #f4f6f7;
-  --card: #17191b;
-  --card-foreground: #f4f6f7;
-  --popover: #17191b;
-  --popover-foreground: #f4f6f7;
-  --primary: #f4f6f7;
-  --primary-foreground: #0c0d0e;
-  --secondary: #33373b;
-  --secondary-foreground: #f4f6f7;
-  --muted: #202326;
-  --muted-foreground: #a2a9af;
-  --accent: #202326;
-  --accent-foreground: #f4f6f7;
-  --destructive: #f97066;
-  --border: #3a3f44;
-  --input: #5b6167;
-  --ring: #ffd60a;
-  /* The lines between feeds. */
-  --line: #6c7278;
+  --background: #050b08;
+  --card: #0a1510;
+  --muted: #10211a;
+  --line: #1d4a34;
+  --foreground: #d5f5e0;
+  --muted-foreground: #7fae91;
   /* The one loud colour: what is active, and what matters most. */
+  --hot: #5dff9d;
+  --radius: 2px;
+  --face: var(--font-barlow);
+  --display-face: var(--font-chakra);
+  --display-weight: 700;
+}
+
+:root[data-theme='terrain'] {
+  --background: #1b1e14;
+  --card: #252919;
+  --muted: #323722;
+  --line: #4d5236;
+  --foreground: #ece3c4;
+  --muted-foreground: #b0a987;
+  --hot: #ff7a3c;
+  --radius: 0px;
+  --display-face: var(--font-stencil);
+  --display-weight: 400;
+}
+
+:root[data-theme='drone'] {
+  --background: #0c0d0e;
+  --card: #17191b;
+  --muted: #24272a;
+  --line: #4a4f54;
+  --foreground: #f4f6f7;
+  --muted-foreground: #a2a9af;
   --hot: #ffd60a;
+  --radius: 0px;
+  --display-face: var(--font-condensed);
 }
 
 @theme inline {
-  --font-sans: var(--font-condensed), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-plex), ui-monospace, monospace;
+  --font-sans: var(--face), ui-sans-serif, system-ui, sans-serif;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--foreground);
+  --color-primary-foreground: var(--background);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
+  --color-accent: var(--muted);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: #f97066;
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--hot);
   --color-hot: var(--hot);
   --color-line: var(--line);
   --radius-sm: var(--radius);
@@ -62,10 +78,6 @@
 }
 
 @layer base {
-  /* A narrow typeface reads small: everything set in rem grows with it. */
-  html {
-    font-size: 112.5%;
-  }
   * {
     @apply border-border;
   }
@@ -75,43 +87,29 @@
     -moz-osx-font-smoothing: grayscale;
   }
   :focus-visible {
-    outline: 2px solid var(--ring);
+    outline: 2px solid var(--hot);
     outline-offset: 2px;
   }
 }
 
 /* Headline type. */
 @utility display {
-  font-weight: 700;
-  letter-spacing: -0.005em;
-  line-height: 0.98;
+  font-family: var(--display-face), ui-sans-serif, system-ui, sans-serif;
+  font-weight: var(--display-weight);
+  /* Also holds when a text size, which brings its own line height, is set. */
+  --tw-leading: 1.1;
+  line-height: 1.1;
 }
 
-/* Small figures and labels, as on an instrument. */
-@utility readout {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  font-weight: 500;
-  line-height: 1.45;
-  color: var(--muted-foreground);
+/* Makes white words readable on any picture. */
+@utility shade {
+  background: linear-gradient(to top, rgb(0 0 0 / 0.92), rgb(0 0 0 / 0.78) 55%, transparent);
 }
 
-/* Corner marks around the thing being looked at. */
-@utility brackets {
-  &::before {
-    --side: linear-gradient(var(--mark, var(--foreground)), var(--mark, var(--foreground)));
-    --long: var(--mark-length, 1.25rem);
-    content: '';
-    position: absolute;
-    inset: var(--mark-inset, 0.6rem);
-    pointer-events: none;
-    background:
-      var(--side) 0 0 / var(--long) 2px, var(--side) 0 0 / 2px var(--long),
-      var(--side) 100% 0 / var(--long) 2px, var(--side) 100% 0 / 2px var(--long),
-      var(--side) 0 100% / var(--long) 2px, var(--side) 0 100% / 2px var(--long),
-      var(--side) 100% 100% / var(--long) 2px, var(--side) 100% 100% / 2px var(--long);
-    background-repeat: no-repeat;
-  }
+/* A quiet pattern for a tile with no picture, like ranges on a scope. */
+@utility rings {
+  background:
+    repeating-radial-gradient(circle at 100% 0, transparent 0 26px, var(--line) 26px 27px), var(--card);
 }
 
 /* The page's width and side margins. */
@@ -136,31 +134,11 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .bubble-in {
-    animation: bubble-in 420ms cubic-bezier(0.2, 1.3, 0.4, 1) backwards;
-  }
-  .lock-on::before {
-    animation: lock-on 260ms ease-out;
-  }
   .story-panel[open] {
     animation: panel-in 180ms ease-out;
   }
   .story-panel[open]::backdrop {
     animation: backdrop-in 180ms ease-out;
-  }
-}
-
-@keyframes bubble-in {
-  from {
-    transform: scale(0.5);
-    opacity: 0;
-  }
-}
-
-@keyframes lock-on {
-  from {
-    transform: scale(1.06);
-    opacity: 0;
   }
 }
 

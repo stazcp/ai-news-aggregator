@@ -1,11 +1,12 @@
 import { unstable_cache } from 'next/cache'
 import { getSql } from '../evidence/db'
 import { HOMEPAGE_CACHE_TAG } from './cacheTag'
-import { getCachedData, setCachedData, setCachedSummaryIfAbsent } from '../cache'
+import { getCachedData, getDurableData, setCachedData, setCachedSummaryIfAbsent } from '../cache'
 import { buildCategorySummaryPayload, filterByTopic, getCacheTtl, topicForCategory } from '../utils'
 import { getSummaryCacheKey, shouldPersistSummaryToCache } from '../ai/summaryCache'
 import { TOPIC_KEYWORDS, matchesTopic } from '../topics'
 import { linkRelatedClusters } from '../clustering/textCluster'
+import { PHOTO_VERDICTS_KEY } from '../images/photoVerdict'
 import type { HomepageData } from './types'
 import { Article, StoryCluster } from '@/types'
 import { readStoredMediaFields } from '../youtube/constants'
@@ -271,6 +272,17 @@ async function seedCategoryDigestCaches(
   )
 }
 
+/** The pictures work without these, so a failed read is not an error. */
+async function readPhotoVerdicts(): Promise<HomepageData['photoVerdicts']> {
+  try {
+    const stored = (await getDurableData(PHOTO_VERDICTS_KEY)) as HomepageData['photoVerdicts'] | null
+    return stored ?? undefined
+  } catch (error) {
+    console.warn('⚠️ Photo verdicts unavailable:', error)
+    return undefined
+  }
+}
+
 /**
  * Assembles the HomepageData shape the UI expects from Postgres.
  * Returns null when the DB holds no recent stories or articles. Throws on DB
@@ -420,6 +432,7 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
     lastUpdated: clusterAnchor,
     dailyDigest: pickDailyDigest(latestDigests, dataDayUtc),
     topicDigests: pickTopicDigests(latestDigests, dataDayUtc),
+    photoVerdicts: await readPhotoVerdicts(),
   }
 
   try {

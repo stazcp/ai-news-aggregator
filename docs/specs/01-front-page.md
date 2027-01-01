@@ -30,25 +30,41 @@ Measured on the live site on 2026-12-31.
 
 ### Clarity
 
-- The page opens with what it is for ("Same story, different headlines") and one sentence on how much it has read today, from real counts.
-- The day's digest sits near the top, open, without a button.
-- Each story says how many outlets reported it and names a few.
+- One line under the name says what the page is and how many outlets it reads ("The day in photos. Open one to see how 116 outlets tell it."), from real counts.
+- Each story says how many outlets reported it.
+- The day's digest sits in the page, open, without a button.
 - Plain labels. "Breaking" and "Other" are removed.
 
 ### Look
 
-- Dark steel, one look for everyone, with an edge: wide heavy headlines, square corners, and one loud colour (`--hot`) for what is active and what matters most.
-- **Headlines (default).** The top 5 stories take turns in a comparison of up to 4 outlets' headlines. Wording only one of them uses is picked out as with a marker; what they share is grey. Each says when it was published. Below, each topic shows its first 6 stories, each with 2 contrasting headlines, and one link to all of them.
-- **Bubbles.** One bubble per story, its area growing with the number of outlets, the story's picture behind the words. The most covered are on top. On a wide screen a pressed bubble shows its story beside the others; on a phone it opens it. The 24 most covered stories are bubbles, the rest a list.
-- A switch at the top changes the look and keeps the topic. The address carries it (`?view=bubbles`).
-- Works from 360 px wide. Topics scroll sideways on a phone.
+The photo is the page.
 
-### Looks are swappable
+- **Top stories.** The 5 main stories are swiped through, one photo a screen, the headline on it. Arrows do the same on a larger screen.
+- **Same story, two headlines.** Under (or beside) the photo showing, two outlets' headlines. What only one of them says is underlined. Each has its own outlet's photo when both sent one.
+- **The wall.** Every other story is a photo tile, every fifth one wide.
+- Topics scroll sideways on a phone and stay at the top. Works from 320 px wide.
+
+### When a photo is missing or bad
+
+- No photo: the headline fills the space in big type. For a top story, two outlets' headlines face each other.
+- Small or blurry: shown small, like a print, beside a big headline.
+- A logo, or a picture that unrelated stories share: not used.
+- Another outlet's good photo always comes before any of these. A photo that fails to load gives way to the next one.
+- The ingest job looks at each new photo once: its real width, how much detail its sharpest parts have, and whether it is nearly all two flat colours with hard edges. No AI. Verdicts are kept in the settings store (`photo-verdicts`), only for photos on the page.
+- On 50 stock photos it caught 43 of 50 blown-up copies and wrongly marked 1 of 50 good ones. It has not been tuned on publishers' photos.
+- It can't tell an old, wrong or dull photo from a good one.
+
+### Themes
+
+- Radar (default), Terrain and Drone: colours and a headline typeface. The layout is the same in all.
+- The choice is kept in the browser and applied before the first paint.
+- A theme is a block in `globals.css` and an entry in `src/lib/themes.ts`.
+
+### Look and logic are separate
 
 - `useFrontPage` holds everything the page knows and does: stories, topic, open story, refreshing, the address. It has no opinion on looks.
-- A look is one component in `src/components/FrontPage/views/` that gets stories and three actions (pick a story to look at, open one, choose a topic). It does not fetch or read the address.
-- Adding a look is one component and one entry in `views/index.ts`, which also adds it to the switch. The first entry is the default.
-- Choosing which headlines to compare, shortening them and packing bubbles are plain functions in `src/lib/homepage/`, tested on their own and usable by any look.
+- The look is `PhotoView`. It gets stories and two actions (move to a story, open one), and does not fetch or read the address. Another look is another component with the same props.
+- Choosing photos and headlines and sizing type are plain functions in `src/lib/homepage/`, tested on their own.
 
 ### Choosing headlines
 
@@ -60,7 +76,7 @@ Measured on the live site on 2026-12-31.
 
 ### Reading a story
 
-- A story opens in a panel over the page with the summary, pictures, and every report grouped by outlet.
+- A story opens in a panel over the page with the photo and its outlet, the summary, the two headlines, and every report grouped by outlet.
 - The browser's back button closes it. The address carries the story's id, so a link works while the story is on the front page. Permanent links come in 02.
 
 ## Out of scope
@@ -69,13 +85,13 @@ Permanent story pages, bias labels, accounts, search, changes to how stories are
 
 ## How it is checked
 
-- Unit tests pass. New tests cover the slim shape, topic order, the refresh rule and picture fallback.
+- Unit tests pass. New tests cover the slim shape, topic order, the refresh rule, photo choice and fallback, and themes.
 - Live: the first byte arrives in under 1 s with no warm-up in at least 9 of 10 spaced requests, and the response is served from the cache.
 - Live: compressed page under 120 KB.
 - Opening every topic and a story makes no request to `/api/summarize` when a stored text exists.
 - Keyboard only: open a story, move through it, close it, and focus returns to where it was.
-- Screenshots of both looks at 390 px and 1440 px.
+- Screenshots at 390 px and 1440 px in each theme, and with every photo failing.
 
 ## Cost
 
-No new AI calls. Fewer database reads and picture conversions than today.
+No new AI calls. The photo check downloads each new photo once, in the ingest job. Fewer database reads and picture conversions than today.

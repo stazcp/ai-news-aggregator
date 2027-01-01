@@ -1,8 +1,8 @@
 'use client'
 
-import type { CSSProperties, MouseEvent, ReactNode } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import type { FrontPageStory } from '@/lib/homepage/frontPage'
-import { useLinkTo } from './useUrlParam'
+import { linkTo } from './useUrlParam'
 
 /** True for a click that should open a new tab or window instead. */
 export const isModified = (event: MouseEvent) =>
@@ -13,16 +13,14 @@ export default function StoryLink({
   story,
   onOpen,
   className,
-  style,
   children,
 }: {
   story: FrontPageStory
   onOpen: (id: string) => void
   className?: string
-  style?: CSSProperties
   children: ReactNode
 }) {
-  const href = useLinkTo('story', story.id)
+  const href = linkTo('story', story.id)
   return (
     <a
       href={href}
@@ -32,7 +30,6 @@ export default function StoryLink({
         onOpen(story.id)
       }}
       className={className}
-      style={style}
     >
       {children}
     </a>

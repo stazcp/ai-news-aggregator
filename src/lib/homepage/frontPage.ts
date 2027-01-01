@@ -1,6 +1,4 @@
 import type { Article, StoryCluster } from '@/types'
-import { ENV_DEFAULTS, envNumber } from '@/lib/config/env'
-import { inferImageDimsFromUrl, isBelowMin } from '@/lib/images/imageProviders'
 import {
   dominantCategory,
   isUsableClusterSummary,
@@ -8,8 +6,11 @@ import {
   topicForCategory,
   type CategoryDigest,
 } from '@/lib/utils'
+import { contrastingHeadlines } from './headlines'
 import { outletOf } from './outletName'
+import { photoCandidates, pickPhotos, type FrontPageImage } from './photos'
 import type { HomepageData } from './types'
+import { webHost } from './webHost'
 
 /** One outlet's report inside a story. */
 export interface FrontPageReport {
@@ -20,10 +21,14 @@ export interface FrontPageReport {
   video?: true
 }
 
-export interface FrontPageImage {
-  url: string
-  /** The outlet the picture came with, when known. */
-  outlet?: string
+export type { FrontPageImage }
+
+/** One side of a story's comparison. */
+export interface FrontPageSide {
+  /** Index into the story's reports. */
+  report: number
+  /** The outlet's own picture; both sides have one, or neither. */
+  image?: string
 }
 
 export interface FrontPageStory {
@@ -41,6 +46,8 @@ export interface FrontPageStory {
   reports: FrontPageReport[]
   /** Best candidates first; the client moves down the list when one fails. */
   images: FrontPageImage[]
+  /** The two headlines that tell it most differently; empty when all say the same. */
+  sides: FrontPageSide[]
   relatedIds: string[]
 }
 
@@ -69,43 +76,6 @@ export interface FrontPage {
 const MAX_IMAGES = 4
 const MAX_RELATED = 4
 const FALLBACK_TOPIC = 'More news'
-// Refuses the image optimizer's requests, so every picture would load as a gap.
-const UNFETCHABLE_IMAGE_HOSTS = new Set(['cdnph.upi.com'])
-
-/** The host of a web address; null for anything a browser should not be sent to. */
-function webHost(url: string): string | null {
-  try {
-    const { protocol, hostname } = new URL(url)
-    return protocol === 'https:' || protocol === 'http:' ? hostname.toLowerCase() : null
-  } catch {
-    return null
-  }
-}
-
-/** The story's usable pictures: real, large enough where the size is known, and distinct. */
-function pickImages(cluster: StoryCluster): FrontPageImage[] {
-  const minW = envNumber('NEXT_PUBLIC_MIN_IMAGE_WIDTH', ENV_DEFAULTS.nextPublicMinImageWidth)
-  const minH = envNumber('NEXT_PUBLIC_MIN_IMAGE_HEIGHT', ENV_DEFAULTS.nextPublicMinImageHeight)
-  const byUrl = new Map<string, Article>()
-  for (const article of cluster.articles ?? []) {
-    if (article.urlToImage && !byUrl.has(article.urlToImage)) {
-      byUrl.set(article.urlToImage, article)
-    }
-  }
-  const out: FrontPageImage[] = []
-  for (const url of new Set([...(cluster.imageUrls ?? []), ...byUrl.keys()])) {
-    const host = webHost(url)
-    if (!host || host === 'placehold.co' || UNFETCHABLE_IMAGE_HOSTS.has(host)) continue
-    const article = byUrl.get(url)
-    const known = { width: article?.imageWidth, height: article?.imageHeight }
-    if (isBelowMin(known, minW, minH) || isBelowMin(inferImageDimsFromUrl(url), minW, minH)) {
-      continue
-    }
-    out.push({ url, ...(article && { outlet: outletOf(article).name }) })
-    if (out.length === MAX_IMAGES) break
-  }
-  return out
-}
 
 /** Removes the outlet a feed appends to its headline ("… - ABC News"). */
 function withoutOutletSuffix(title: string, outlets: Iterable<string>): string {
@@ -116,10 +86,12 @@ function withoutOutletSuffix(title: string, outlets: Iterable<string>): string {
 }
 
 const HEADLINE_FILLER = new Set(
-  ('about after against ahead amid back been before being could does down during first from have ' +
+  (
+    'about after against ahead amid back been before being could does down during first from have ' +
     'high into just last latest less like made make many more most much near news over people ' +
     'plan report says still than that their them then there these they this those time today ' +
-    'under until what when where which while will with without year years your').split(' ')
+    'under until what when where which while will with without year years your'
+  ).split(' ')
 )
 
 function headlineWords(title: string): Set<string> {
@@ -137,6 +109,37 @@ function visiblyRelated(a: string, b: string): boolean {
   return [...headlineWords(a)].some((word) => words.has(word))
 }
 
+/**
+ * Pictures that stand for nothing in particular: the same one on two stories
+ * that have no word in common is an outlet's stock picture, not either story's.
+ */
+function genericPhotos(clusters: StoryCluster[]): Set<string> {
+  const titles = new Map<string, string>()
+  const generic = new Set<string>()
+  for (const cluster of clusters) {
+    for (const url of new Set(photoCandidates(cluster).map((c) => c.url))) {
+      const other = titles.get(url)
+      if (other === undefined) titles.set(url, cluster.clusterTitle)
+      else if (!visiblyRelated(other, cluster.clusterTitle)) generic.add(url)
+    }
+  }
+  return generic
+}
+
+/** The comparison, between outlets that sent a picture where two of them differ enough. */
+function pickSides(story: FrontPageStory, photos: FrontPageImage[]): FrontPageSide[] {
+  const byOutlet = new Map(photos.filter((p) => !p.small).map((p) => [p.outlet, p.url]))
+  const pair = (reports: FrontPageReport[]) => contrastingHeadlines({ ...story, reports }, 2)
+  const pictured = pair(story.reports.filter((r) => byOutlet.has(r.outlet)))
+  const withPhotos = pictured.length === 2
+  const sides = withPhotos ? pictured : pair(story.reports)
+  if (sides.length < 2) return []
+  return sides.map((side) => ({
+    report: story.reports.indexOf(side),
+    ...(withPhotos && { image: byOutlet.get(side.outlet) }),
+  }))
+}
+
 function digestOrUndefined(text: string | undefined): CategoryDigest | undefined {
   const digest = parseCategoryDigestSummary(text)
   return digest.lede || digest.takeaways.length > 0 ? digest : undefined
@@ -147,8 +150,11 @@ export function toFrontPage(data: HomepageData, now = Date.now()): FrontPage {
   const stories: FrontPageStory[] = []
   const titles = new Map<string, string>()
   for (const cluster of data.storyClusters) {
-    if (cluster.id && cluster.articles?.some((a) => webHost(a.url))) titles.set(cluster.id, cluster.clusterTitle)
+    if (cluster.id && cluster.articles?.some((a) => webHost(a.url)))
+      titles.set(cluster.id, cluster.clusterTitle)
   }
+
+  const generic = genericPhotos(data.storyClusters)
 
   for (const cluster of data.storyClusters) {
     const articles = (cluster.articles ?? []).filter((a) => webHost(a.url))
@@ -169,7 +175,8 @@ export function toFrontPage(data: HomepageData, now = Date.now()): FrontPage {
       })
       .sort((a, b) => b.at.localeCompare(a.at))
     const category = dominantCategory(cluster)?.trim()
-    stories.push({
+    const photos = pickPhotos(cluster, data.photoVerdicts ?? {}, generic)
+    const story: FrontPageStory = {
       id: cluster.id,
       title: withoutOutletSuffix(cluster.clusterTitle, new Set(reports.map((r) => r.outlet))),
       short: cluster.shortSummary?.trim() ?? '',
@@ -180,14 +187,17 @@ export function toFrontPage(data: HomepageData, now = Date.now()): FrontPage {
       updatedAt: reports[0].at,
       outletCount: storyOutlets.size,
       reports,
-      images: pickImages(cluster),
+      images: photos.slice(0, MAX_IMAGES),
+      sides: [],
       relatedIds: (cluster.relatedClusterIds ?? [])
         .filter((id) => {
           const title = titles.get(id)
           return title !== undefined && visiblyRelated(cluster.clusterTitle, title)
         })
         .slice(0, MAX_RELATED),
-    })
+    }
+    story.sides = pickSides(story, photos)
+    stories.push(story)
   }
 
   const byTopic = new Map<string, FrontPageStory[]>()
@@ -205,7 +215,11 @@ export function toFrontPage(data: HomepageData, now = Date.now()): FrontPage {
     )
     .map(([name, list]): FrontPageTopic => {
       const digest = digestOrUndefined(data.topicDigests?.[name])
-      return { name, storyIds: list.map((s) => s.id), ...(digest && { digest }) }
+      return {
+        name,
+        storyIds: list.map((s) => s.id),
+        ...(digest && { digest }),
+      }
     })
 
   const digest = digestOrUndefined(data.dailyDigest)

@@ -2,57 +2,34 @@
 
 import { useEffect, useRef } from 'react'
 import type { FrontPage } from '@/lib/homepage/frontPage'
-import { cn } from '@/lib/utils'
+import { cn, plural } from '@/lib/utils'
 import { isModified } from './StoryLink'
+import ThemePicker from './ThemePicker'
 import { TimeAgo } from './time'
-import { useLinkTo } from './useUrlParam'
-import type { FrontPageView } from './views/types'
+import { linkTo } from './useUrlParam'
 
-export function Header({
-  page,
-  views,
-  active,
-  topic,
-  onSelectView,
-}: {
-  page?: FrontPage
-  views: FrontPageView[]
-  active: FrontPageView
-  topic: string
-  onSelectView: (id: string) => void
-}) {
+export function Header({ page, topic }: { page?: FrontPage; topic: string }) {
   return (
-    <header>
-      <div className="gutter flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-4">
-        <p className="text-lg leading-tight font-bold">AI News Aggregator</p>
-        <div className="flex items-center gap-5">
-          {page && (
-            <span className="readout hidden sm:inline">
-              Updated <TimeAgo iso={page.lastUpdated} />
-            </span>
-          )}
-          <div role="group" aria-label="View" className="flex border border-line">
-            {views.map(({ id, label }) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={id === active.id}
-                onClick={() => onSelectView(id)}
-                className="h-10 cursor-pointer px-3 font-bold hover:text-hot aria-pressed:bg-hot aria-pressed:text-background"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+    <header className="gutter pb-3">
+      <div className="flex items-center justify-between gap-3 py-2">
+        <p className="display text-lg">AI News Aggregator</p>
+        <ThemePicker />
       </div>
-      <div className="gutter pt-5 pb-6 sm:pt-9 sm:pb-8">
-        <h1 className="display max-w-[12ch] text-[clamp(2.6rem,12vw,6rem)] text-balance sm:max-w-none">
-          {topic || active.title}
-        </h1>
-        {page && page.stories.length > 0 && (
-          <p className="mt-3 max-w-[62ch] text-lg leading-snug text-pretty text-muted-foreground sm:mt-4">
-            {active.intro(page)}
+      <div className="flex items-baseline justify-between gap-6 leading-snug">
+        <div>
+          <h1 className="inline font-semibold">
+            {topic ? `${topic} in photos.` : 'The day in photos.'}
+          </h1>
+          {page && page.stories.length > 0 && (
+            <p className="inline text-muted-foreground">
+              {' '}
+              Open one to see how {plural(page.outletCount, 'outlet')} tell it.
+            </p>
+          )}
+        </div>
+        {page && (
+          <p className="hidden shrink-0 text-sm text-muted-foreground sm:block">
+            Updated <TimeAgo iso={page.lastUpdated} />
           </p>
         )}
       </div>
@@ -69,7 +46,7 @@ function TopicLink({
   current: boolean
   onSelect: (topic: string) => void
 }) {
-  const href = useLinkTo('topic', topic)
+  const href = linkTo('topic', topic)
   return (
     <a
       href={href}
@@ -101,7 +78,11 @@ export function TopicNav({
   const activeRef = useRef<HTMLLIElement>(null)
   // A topic opened from a link can sit outside the visible part of the row
   useEffect(() => {
-    if (active) activeRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'center' })
+    if (active)
+      activeRef.current?.scrollIntoView?.({
+        block: 'nearest',
+        inline: 'center',
+      })
   }, [active])
 
   return (

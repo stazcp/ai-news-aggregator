@@ -5,74 +5,63 @@ import { useState } from 'react'
 import type { FrontPageImage } from '@/lib/homepage/frontPage'
 import { cn } from '@/lib/utils'
 
-/** The first picture that loads, and a way to say that it didn't. */
-function useFirstWorking(images: FrontPageImage[]) {
+/**
+ * The story's best picture that loads. One that fails gives way to the next;
+ * with none left the caller shows the story in words.
+ */
+export function useStoryPhoto(images: FrontPageImage[]) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
-  const image = images.find(({ url }) => !failed.has(url))
-  const onError = () => image && setFailed((prev) => new Set(prev).add(image.url))
-  return { image, onError }
+  const photo = images.find(({ url }) => !failed.has(url))
+  return {
+    photo,
+    onError: () => photo && setFailed((prev) => new Set(prev).add(photo.url)),
+  }
 }
 
-/**
- * A story's picture filling the box behind its words, as a night camera sees
- * it: grey, and dark enough to read white words on any picture.
- */
-export function StoryBackdrop({ images, priority }: { images: FrontPageImage[]; priority?: boolean }) {
-  const { image, onError } = useFirstWorking(images)
-  if (!image) return null
+interface PhotoProps {
+  url: string
+  sizes: string
+  onError: () => void
+  priority?: boolean
+  eager?: boolean
+}
+
+/** Fills its box, which has a fixed shape, so nothing moves when it arrives. Decorative. */
+export function Photo({ url, sizes, onError, priority, eager }: PhotoProps) {
   return (
-    <div aria-hidden className="absolute inset-0 -z-1 overflow-hidden">
-      <NextImage
-        key={image.url}
-        src={image.url}
-        alt=""
-        fill
-        sizes="(min-width: 1350px) 1302px, 100vw"
-        priority={priority}
-        className="object-cover contrast-125 grayscale"
-        onError={onError}
-      />
-      <span className="absolute inset-0 bg-linear-to-t from-background/90 via-background/75 to-background/45" />
-    </div>
+    <NextImage
+      key={url}
+      src={url}
+      alt=""
+      fill
+      sizes={sizes}
+      priority={priority}
+      {...(eager && !priority && { loading: 'eager' as const })}
+      draggable={false}
+      className="object-cover"
+      onError={onError}
+    />
   )
 }
 
-interface StoryImageProps {
-  images: FrontPageImage[]
-  sizes: string
+/** A small or blurry picture at a size it can bear, like a print pinned to the page. */
+export function Print({
+  url,
+  onError,
+  className,
+}: {
+  url: string
+  onError: () => void
   className?: string
-  priority?: boolean
-  /** Name the outlet the picture came from. */
-  credit?: boolean
-}
-
-/**
- * A story's picture in a box of fixed shape, so nothing moves when it arrives.
- * A picture that fails gives way to the story's next one; when none is left the
- * box goes too. Decorative: the headline beside it says what the story is.
- */
-export default function StoryImage({ images, sizes, className, priority, credit }: StoryImageProps) {
-  const { image, onError } = useFirstWorking(images)
-  if (!image) return null
+}) {
   return (
-    <figure className={cn('min-w-0', className)}>
-      <div className="relative aspect-[3/2] overflow-hidden bg-muted">
-        <NextImage
-          key={image.url}
-          src={image.url}
-          alt=""
-          fill
-          sizes={sizes}
-          priority={priority}
-          className="object-cover"
-          onError={onError}
-        />
-      </div>
-      {credit && image.outlet && (
-        <figcaption className="mt-1.5 text-xs text-muted-foreground">
-          Picture: {image.outlet}
-        </figcaption>
+    <span
+      className={cn(
+        'relative block aspect-[3/2] shrink-0 -rotate-2 overflow-hidden border-4 border-white bg-muted shadow-lg shadow-black/50',
+        className
       )}
-    </figure>
+    >
+      <Photo url={url} sizes="200px" onError={onError} />
+    </span>
   )
 }

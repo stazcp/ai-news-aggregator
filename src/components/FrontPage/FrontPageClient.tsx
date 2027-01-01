@@ -5,12 +5,11 @@ import { useRef } from 'react'
 import { Skeleton } from '@/components/ui'
 import type { FrontPage } from '@/lib/homepage/frontPage'
 import { Header, TopicNav } from './Header'
+import PhotoView from './PhotoView'
 import StoryPanel from './StoryPanel'
 import { useFrontPage } from './useFrontPage'
-import { VIEWS } from './views'
 
-const buttonClass =
-  'min-h-11 cursor-pointer bg-hot px-5 font-bold text-background'
+const buttonClass = 'min-h-11 cursor-pointer rounded-md bg-hot px-5 font-bold text-background'
 
 function Loading({ notReady }: { notReady: boolean }) {
   return (
@@ -38,31 +37,31 @@ function Message({ title, children }: { title: string; children: React.ReactNode
 }
 
 /**
- * The frame around whichever view is showing: header, notices, the open story
+ * The frame around the page's look (PhotoView): header, notices, the open story
  * and the footer. What there is to show comes from useFrontPage; how it looks
- * is up to the view.
+ * is up to PhotoView.
  */
 export default function FrontPageClient({ initial }: { initial?: FrontPage }) {
   const front = useFrontPage(initial)
   const { page, stories, topic } = front
-  const view = VIEWS.find(({ id }) => id === front.viewId) ?? VIEWS[0]
   const mainRef = useRef<HTMLElement>(null)
 
   return (
     <>
-      <Header
-        page={page}
-        views={VIEWS}
-        active={view}
-        topic={topic}
-        onSelectView={(id) => front.selectView(id === VIEWS[0].id ? '' : id)}
-      />
+      <Header page={page} topic={topic} />
       {page && (
-        <TopicNav topics={page.topics.map((t) => t.name)} active={topic} onSelect={front.selectTopic} />
+        <TopicNav
+          topics={page.topics.map((t) => t.name)}
+          active={topic}
+          onSelect={front.selectTopic}
+        />
       )}
 
       {front.hasNewStories && (
-        <div role="status" className="pointer-events-none sticky top-13 z-20 flex h-0 justify-center">
+        <div
+          role="status"
+          className="pointer-events-none sticky top-13 z-20 flex h-0 justify-center"
+        >
           <button
             type="button"
             onClick={() => {
@@ -86,7 +85,11 @@ export default function FrontPageClient({ initial }: { initial?: FrontPage }) {
         {front.failed ? (
           <Message title="The news could not be loaded">
             <p>Check your connection, then try again.</p>
-            <button type="button" onClick={() => window.location.reload()} className={`${buttonClass} mt-4`}>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className={`${buttonClass} mt-4`}
+            >
               Try again
             </button>
           </Message>
@@ -97,17 +100,15 @@ export default function FrontPageClient({ initial }: { initial?: FrontPage }) {
             <p>New stories are added every few hours.</p>
           </Message>
         ) : (
-          <view.Component
+          <PhotoView
             // A new topic starts the view afresh
             key={topic}
-            page={page}
             topic={topic}
             stories={stories}
             digest={front.digest}
             chosenId={front.chosenId}
             chooseStory={front.chooseStory}
             openStory={front.openStory}
-            selectTopic={front.selectTopic}
           />
         )}
       </main>

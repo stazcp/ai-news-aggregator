@@ -41,7 +41,7 @@ function useShownPage(latest: FrontPage | undefined, storyParam: string, hasChos
 /**
  * What the front page knows and does, with no opinion on how it looks: which
  * stories to show, which one is open, and what a reader can do. The page's
- * state lives in the address (topic, story, view), so links and Back work.
+ * state lives in the address (topic, story), so links and Back work.
  */
 export function useFrontPage(initial?: FrontPage) {
   const { data, error, failureReason, isFetching, refetch } = useHomepageData(initial)
@@ -57,6 +57,11 @@ export function useFrontPage(initial?: FrontPage) {
     [topicParam]
   )
   const { page, waiting, show } = useShownPage(data, storyParam, !!chosenId)
+
+  const showNewStories = useCallback(() => {
+    setChosen({ topic: '', id: '' })
+    show()
+  }, [show])
 
   const byId = useMemo(() => new Map(page?.stories.map((s) => [s.id, s])), [page])
   const pick = (ids: string[]) =>
@@ -114,10 +119,6 @@ export function useFrontPage(initial?: FrontPage) {
     window.scrollTo({ top: 0 })
   }, [])
 
-  const viewId = useUrlParam('view')
-  /** '' goes back to the default view. */
-  const selectView = useCallback((id: string) => setUrl({ view: id }, 'replace'), [])
-
   return {
     page,
     failed: !page && !!error,
@@ -130,13 +131,11 @@ export function useFrontPage(initial?: FrontPage) {
     /** The address names a story that no copy of the page has. */
     storyGone: missing && !isFetching && lookedFor.current === storyParam,
     hasNewStories: waiting,
-    showNewStories: show,
+    showNewStories,
     chosenId,
     chooseStory,
     openStory,
     closeStory,
     selectTopic,
-    viewId,
-    selectView,
   }
 }
