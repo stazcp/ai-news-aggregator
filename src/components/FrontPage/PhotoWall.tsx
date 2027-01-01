@@ -47,7 +47,8 @@ function Tile({
               sizes={
                 wide
                   ? '(min-width: 1200px) 600px, (min-width: 1024px) 50vw, 100vw'
-                  : '(min-width: 1200px) 300px, (min-width: 1024px) 25vw, 50vw'
+                  : // A wide picture fills a tall tile by its height, so it is drawn about twice as wide
+                    '(min-width: 1200px) 560px, (min-width: 1024px) 47vw, 70vw'
               }
               onError={onError}
             />
