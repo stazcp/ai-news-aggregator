@@ -10,20 +10,6 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-export function formatPublishedLabel(dateString: string | undefined): string {
-  if (!dateString) return ''
-  try {
-    return new Date(dateString).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    })
-  } catch {
-    return ''
-  }
-}
-
 /**
  * Simple hash function for generating deterministic IDs from strings
  * Uses bit shifting and character codes to create collision-resistant hashes
@@ -36,12 +22,6 @@ export function simpleHash(input: string): string {
     hash = hash & hash // Convert to 32-bit integer
   }
   return Math.abs(hash).toString(36) // Convert to base36 string
-}
-
-export const getParamString = (v: string | string[] | undefined): string | undefined => {
-  if (typeof v === 'string') return v
-  if (Array.isArray(v)) return v[0]
-  return undefined
 }
 
 // Aliases to map UI topic names to feed categories
@@ -83,7 +63,8 @@ function categoryMatches(topic: string, category?: string): boolean {
   return c === t || aliases.includes(category) || aliases.includes(c)
 }
 
-function getDominantCategoryFromCluster(cluster: StoryCluster): string | undefined {
+/** The category most of a story's articles carry. */
+export function dominantCategory(cluster: StoryCluster): string | undefined {
   const freq = new Map<string, number>()
   for (const a of cluster.articles || []) {
     if (!a?.category) continue
@@ -108,7 +89,7 @@ export const filterByTopic = (
   if (!topic) return { clusters, unclustered }
 
   const clusterOk = (c: StoryCluster) => {
-    const dominant = getDominantCategoryFromCluster(c) || c.articles?.[0]?.category
+    const dominant = dominantCategory(c) || c.articles?.[0]?.category
     return categoryMatches(topic, dominant)
   }
 
@@ -142,8 +123,6 @@ export interface CategorySummaryPayload {
   articleCount: number
 }
 
-const CARD_SUMMARY_MAX_CHARS = 240
-
 /**
  * Cuts `text` to at most `max` UTF-16 units at a word boundary, adding "…"
  * when cut. Never splits a surrogate pair (an emoji straddling the cut).
@@ -155,19 +134,6 @@ export function clipAtWord(text: string, max: number): string {
   // Bounded input (< max chars), so the trailing-punctuation trim is cheap.
   const head = (space > max * 0.5 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '')
   return `${head}…`
-}
-
-/**
- * The text a collapsed story card shows, with no LLM call: the stored short
- * summary, else the stored long summary (failure sentinels and the
- * joined-headline rate-limit filler excluded), clipped. '' when neither exists.
- */
-export function getCardSummary(cluster: StoryCluster): string {
-  const short = typeof cluster.shortSummary === 'string' ? cluster.shortSummary.trim() : ''
-  if (short) return clipAtWord(short, CARD_SUMMARY_MAX_CHARS)
-  const long = typeof cluster.summary === 'string' ? cluster.summary.replace(/\s+/g, ' ').trim() : ''
-  if (isUsableClusterSummary(long)) return clipAtWord(long, CARD_SUMMARY_MAX_CHARS)
-  return ''
 }
 
 /** A stored cluster summary worth showing: not a sentinel, not " • "-joined headlines. */
@@ -333,3 +299,7 @@ export function buildCategorySummaryPayload(
 export const getCacheTtl = (): number => {
   return envInt('CACHE_TTL_SECONDS', ENV_DEFAULTS.cacheTtlSeconds)
 }
+
+/** "1 outlet", "1,200 outlets". */
+export const plural = (n: number, one: string, many = `${one}s`): string =>
+  `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`

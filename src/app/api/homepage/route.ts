@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getHomepageSnapshot } from '@/lib/homepage/dbHomepage'
-import { HomepageData as BaseHomepageData } from '@/lib/homepage/types'
+import { toFrontPage, type FrontPage } from '@/lib/homepage/frontPage'
 import { isProjectPaused } from '@/lib/config/projectState'
 
 // Only a fresh snapshot may be cached by the CDN (a degraded fallback copy is
@@ -10,14 +10,9 @@ import { isProjectPaused } from '@/lib/config/projectState'
 const OK_CACHE_CONTROL = 'public, max-age=0, must-revalidate, s-maxage=60, stale-while-revalidate=300'
 const NO_STORE = 'no-store'
 
-interface HomepageData extends BaseHomepageData {
-  fromCache: boolean
-  cacheAge?: number
-}
-
 // Serves the same shared snapshot the page renders (see getCachedDbHomepage).
 // There is no other source: an empty or unavailable DB is a 503 the client retries.
-export async function GET(): Promise<NextResponse<HomepageData | { error: string }>> {
+export async function GET(): Promise<NextResponse<FrontPage | { error: string }>> {
   if (isProjectPaused()) {
     return NextResponse.json(
       { error: 'Project paused. Live homepage generation has been disabled.' },
@@ -25,20 +20,12 @@ export async function GET(): Promise<NextResponse<HomepageData | { error: string
     )
   }
 
-  console.log('🏠 Homepage API called')
   try {
     const { data: dbHomepage, degraded } = await getHomepageSnapshot()
     if (dbHomepage) {
-      return NextResponse.json(
-        {
-          ...dbHomepage,
-          fromCache: true,
-          cacheAge: dbHomepage.lastUpdated
-            ? Math.floor((Date.now() - new Date(dbHomepage.lastUpdated).getTime()) / (1000 * 60))
-            : undefined,
-        },
-        { headers: { 'Cache-Control': degraded ? NO_STORE : OK_CACHE_CONTROL } }
-      )
+      return NextResponse.json(toFrontPage(dbHomepage), {
+        headers: { 'Cache-Control': degraded ? NO_STORE : OK_CACHE_CONTROL },
+      })
     }
     console.warn('⚠️ Homepage API: the DB holds no recent stories')
     return NextResponse.json(

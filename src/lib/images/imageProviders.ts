@@ -57,11 +57,3 @@ export function inferImageDimsFromUrl(url: string): ImageDims {
     return {}
   }
 }
-
-// Helper to evaluate whether an image is below thresholds given partially-known dims
-export function isBelowMin(dims: ImageDims, minW: number, minH: number): boolean {
-  const { width: w, height: h } = dims
-  if (typeof w === 'number' && w > 0 && w < minW) return true
-  if (typeof h === 'number' && h > 0 && h < minH) return true
-  return false
-}

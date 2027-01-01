@@ -1,17 +1,15 @@
-import { getCachedDbHomepage } from '@/lib/homepage/dbHomepage'
-import HomeClient from '@/components/HomePage/HomeClient'
-import { HomepageData } from '@/hooks/useHomepageData'
+import { PHASE_PRODUCTION_BUILD } from 'next/constants'
+import FrontPageClient from '@/components/FrontPage/FrontPageClient'
+import { getHomepageSnapshot } from '@/lib/homepage/dbHomepage'
+import { toFrontPage, type FrontPage } from '@/lib/homepage/frontPage'
 import { isProjectPaused } from '@/lib/config/projectState'
 
-export const revalidate = 0
+// Served prebuilt from the edge and rebuilt in the background at most this
+// often, so no reader waits for the database. Keep it free of searchParams,
+// headers and cookies: any of them makes every request dynamic again.
+export const revalidate = 300
 
-export default async function Home({
-  searchParams,
-}: {
-  searchParams?: Promise<{ [key: string]: string | string[] | undefined }>
-}) {
-  void searchParams
-
+export default async function Home() {
   if (isProjectPaused()) {
     return (
       <main className="min-h-screen bg-stone-950 text-stone-100">
@@ -35,30 +33,28 @@ export default async function Home({
     )
   }
 
-  // Awaited before the first byte, so story HTML is in the first render; the
-  // shared cache keeps this fast. Not ISR yet: useSearchParams (useLazySummary,
-  // TrendingTopicsBar) needs the topic passed as a prop first.
-  const initialData = await loadInitialData()
-  return <HomeClient initialData={initialData} />
+  return <FrontPageClient initial={await loadFrontPage()} />
 }
 
-/** Reads the shared snapshot; undefined makes the client fetch /api/homepage. */
-async function loadInitialData(): Promise<HomepageData | undefined> {
+/**
+ * The front page's data; undefined makes the browser fetch /api/homepage.
+ *
+ * This runs while the page is prebuilt, not while a reader waits. A refresh that
+ * finds no stories, or only a fallback copy, throws: that keeps the previous
+ * page, which is at least as good. A deployment's build has no previous page,
+ * so there it ships whatever it has, down to the loading state.
+ */
+async function loadFrontPage(): Promise<FrontPage | undefined> {
+  const building = process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD
   try {
-    const dbHomepage = await getCachedDbHomepage()
-    if (!dbHomepage) {
-      console.log('🔍 SSR: No homepage data available, client will handle initial load')
-      return undefined
+    const { data, degraded } = await getHomepageSnapshot()
+    if (!building && (!data || degraded)) {
+      throw new Error(`Front page not refreshed: ${data ? 'only a fallback copy' : 'no stories'}`)
     }
-    return {
-      ...dbHomepage,
-      fromCache: true,
-      cacheAge: dbHomepage.lastUpdated
-        ? Math.floor((Date.now() - new Date(dbHomepage.lastUpdated).getTime()) / (1000 * 60))
-        : undefined,
-    }
+    return data ? toFrontPage(data) : undefined
   } catch (error) {
-    console.error('❌ SSR: Homepage read failed, client will handle initial load:', error)
+    if (!building) throw error
+    console.error('❌ Build: homepage read failed, the browser will load it:', error)
     return undefined
   }
 }
@@ -72,7 +68,8 @@ export async function generateMetadata() {
   }
 
   return {
-    title: 'AI News Aggregator - Latest News with AI Summaries',
-    description: 'Get the latest news with AI-powered summaries. Fast, accurate, and up-to-date.',
+    title: 'AI News Aggregator: each story once, from every outlet',
+    description:
+      'The news without the repeats. Reports of the same event are combined into one short summary, with a link to every outlet that covered it.',
   }
 }

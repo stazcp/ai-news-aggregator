@@ -41,6 +41,7 @@ yarn-error.log*
 # are re-included here so a plain `git add` picks them up)
 /scripts/*
 !/scripts/compact-storage.ts
+!/scripts/check-photos.ts
 
 # local backups written by scripts/compact-storage.ts --apply (original rows)
 /backups/

@@ -1,211 +1,157 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
-@custom-variant dark (&:is(.dark *));
+/* Always dark: the themes do not follow the system's light setting. */
+@custom-variant dark (&);
 
+/*
+ * A theme is a set of colours and typefaces, nothing else: the layout is the
+ * same in all. Radar is the default. The list is in src/lib/themes.ts.
+ */
 :root {
-  /* Light Steel Granite Theme - Cool light tones */
-  --card-background: #f8fafc;
-  --card-border: #cbd5e1;
-  --accent: #6366f1;
-  --accent-foreground: #1e293b;
-  --muted-foreground: #64748b;
-  --radius: 0.625rem;
-  --background: #ffffff;
-  --foreground: #0f172a;
-  --card: #f8fafc;
-  --card-foreground: #0f172a;
-  --popover: #f8fafc;
-  --popover-foreground: #0f172a;
-  --primary: #334155;
-  --primary-foreground: #f8fafc;
-  --secondary: #f1f5f9;
-  --secondary-foreground: #334155;
-  --muted: #f1f5f9;
-  --destructive: #dc2626;
-  --border: #e2e8f0;
-  --input: #f1f5f9;
-  --ring: #6366f1;
-  --chart-1: #0ea5e9;
-  --chart-2: #10b981;
-  --chart-3: #6366f1;
-  --chart-4: #8b5cf6;
-  --chart-5: #f59e0b;
-  --sidebar: #f8fafc;
-  --sidebar-foreground: #0f172a;
-  --sidebar-primary: #334155;
-  --sidebar-primary-foreground: #f8fafc;
-  --sidebar-accent: #f1f5f9;
-  --sidebar-accent-foreground: #334155;
-  --sidebar-border: #e2e8f0;
-  --sidebar-ring: #6366f1;
+  color-scheme: dark;
+  --background: #050b08;
+  --card: #0a1510;
+  --muted: #10211a;
+  --line: #1d4a34;
+  --foreground: #d5f5e0;
+  --muted-foreground: #7fae91;
+  /* The one loud colour: what is active, and what matters most. */
+  --hot: #5dff9d;
+  --radius: 2px;
+  --face: var(--font-barlow);
+  --display-face: var(--font-chakra);
+  --display-weight: 700;
+}
+
+:root[data-theme='terrain'] {
+  --background: #1b1e14;
+  --card: #252919;
+  --muted: #323722;
+  --line: #4d5236;
+  --foreground: #ece3c4;
+  --muted-foreground: #b0a987;
+  --hot: #ff7a3c;
+  --radius: 0px;
+  --display-face: var(--font-stencil);
+  --display-weight: 400;
+}
+
+:root[data-theme='drone'] {
+  --background: #0c0d0e;
+  --card: #17191b;
+  --muted: #24272a;
+  --line: #4a4f54;
+  --foreground: #f4f6f7;
+  --muted-foreground: #a2a9af;
+  --hot: #ffd60a;
+  --radius: 0px;
+  --display-face: var(--font-condensed);
 }
 
 @theme inline {
+  --font-sans: var(--face), ui-sans-serif, system-ui, sans-serif;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--foreground);
+  --color-primary-foreground: var(--background);
+  --color-secondary: var(--muted);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--muted);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: #f97066;
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--hot);
+  --color-hot: var(--hot);
+  --color-line: var(--line);
+  --radius-sm: var(--radius);
+  --radius-md: var(--radius);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* This block is intentionally left empty.
-       We use the .dark class for theming instead of media queries
-       to give the user control over the theme. */
-  }
-}
-
-body {
-  font-family: var(--font-sans), sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-/* Enhanced pulse animation with cold steel granite colors */
-@keyframes pulse-border {
-  0%,
-  100% {
-    border-color: var(--accent);
-    opacity: 0.7;
-  }
-  50% {
-    border-color: var(--accent);
-    opacity: 1;
-    box-shadow: 0 0 12px 0 rgba(156, 163, 175, 0.3);
-  }
-}
-
-.dark {
-  /* Cold Steel Granite Theme - Pure neutral steel tones */
-  --background: #0f1419; /* Deep steel charcoal */
-  --foreground: #f8f9fa; /* Light steel gray */
-  --card: #1a1f25; /* Medium steel gray */
-  --card-foreground: #f8f9fa;
-  --popover: #1a1f25;
-  --popover-foreground: #f8f9fa;
-  --primary: #d1d5db; /* Light steel */
-  --primary-foreground: #0f1419;
-  --secondary: #374151; /* Dark steel */
-  --secondary-foreground: #f8f9fa;
-  --muted: #1a1f25;
-  --muted-foreground: #9ca3af; /* Muted steel gray */
-  --accent: #9ca3af; /* Pure steel gray accent */
-  --accent-foreground: #0f1419;
-  --destructive: #ef4444;
-  --border: #374151;
-  --input: #1a1f25;
-  --ring: #9ca3af;
-  --radius: 0.5rem;
-  --chart-1: #6b7280; /* Steel gray */
-  --chart-2: #9ca3af; /* Light steel */
-  --chart-3: #4b5563; /* Dark steel */
-  --chart-4: #d1d5db; /* Bright steel */
-  --chart-5: #374151; /* Medium steel */
-  --sidebar: #0f1419;
-  --sidebar-foreground: #f8f9fa;
-  --sidebar-primary: #d1d5db;
-  --sidebar-primary-foreground: #0f1419;
-  --sidebar-accent: #374151;
-  --sidebar-accent-foreground: #f8f9fa;
-  --sidebar-border: #374151;
-  --sidebar-ring: #9ca3af;
+  --radius-xl: var(--radius);
 }
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-sans;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  :focus-visible {
+    outline: 2px solid var(--hot);
+    outline-offset: 2px;
   }
 }
 
-/* Cold steel granite texture effect */
-.granite-texture {
-  background-image:
-    radial-gradient(circle at 20% 80%, rgba(156, 163, 175, 0.08) 0%, transparent 50%),
-    radial-gradient(circle at 80% 20%, rgba(209, 213, 219, 0.04) 0%, transparent 50%),
-    radial-gradient(circle at 40% 40%, rgba(107, 114, 128, 0.06) 0%, transparent 50%);
+/* Headline type. */
+@utility display {
+  font-family: var(--display-face), ui-sans-serif, system-ui, sans-serif;
+  font-weight: var(--display-weight);
+  /* Also holds when a text size, which brings its own line height, is set. */
+  --tw-leading: 1.1;
+  line-height: 1.1;
 }
 
-/* Enhanced hover effects for cold steel granite theme */
-.granite-card-hover {
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+/* Makes white words readable on any picture. */
+@utility shade {
+  /* Dark enough by the end of the smallest padding above the words, 4rem. */
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.72) 4rem, rgb(0 0 0 / 0.9));
 }
 
-.granite-card-hover:hover {
-  transform: translateY(-2px);
-  box-shadow:
-    0 20px 25px -5px rgba(0, 0, 0, 0.15),
-    0 10px 10px -5px rgba(0, 0, 0, 0.04),
-    0 0 0 1px rgba(156, 163, 175, 0.1);
+/* A quiet pattern for a tile with no picture, like ranges on a scope. */
+@utility rings {
+  background:
+    repeating-radial-gradient(circle at 100% 0, transparent 0 26px, var(--line) 26px 27px), var(--card);
 }
 
-/* Magical shimmer animation for AI button */
-@keyframes shimmer {
-  0% {
-    transform: translateX(-100%);
+/* The page's width and side margins. */
+@utility gutter {
+  max-width: 75rem;
+  margin-inline: auto;
+  padding-inline: 1rem;
+  @media (width >= 40rem) {
+    padding-inline: 1.5rem;
   }
-  100% {
-    transform: translateX(100%);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.story-panel::backdrop {
+  background: rgb(10 12 14 / 0.6);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .story-panel[open] {
+    animation: panel-in 180ms ease-out;
+  }
+  .story-panel[open]::backdrop {
+    animation: backdrop-in 180ms ease-out;
   }
 }
 
-/* Related-story modal enter animation */
-dialog[open]::backdrop {
-  animation: fade-in 200ms ease-out;
+@keyframes panel-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
 }
 
-dialog[open] > div {
-  animation: slide-up 250ms ease-out;
-}
-
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-@keyframes slide-up {
+@keyframes backdrop-in {
   from {
     opacity: 0;
-    transform: translateY(16px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
   }
 }

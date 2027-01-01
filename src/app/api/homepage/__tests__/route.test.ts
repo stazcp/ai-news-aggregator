@@ -33,25 +33,44 @@ describe('/api/homepage', () => {
     process.env = originalEnv
   })
 
-  it('serves the shared DB snapshot with its age', async () => {
-    const lastUpdated = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+  it('serves the slim front page, without excerpts or unshown articles', async () => {
     mockGetHomepageSnapshot.mockResolvedValue({
       data: {
-        storyClusters: [{ id: 'st-1' } as any],
-        unclusteredArticles: [],
+        storyClusters: [
+          {
+            id: 'st-1',
+            clusterTitle: 'Storm hits the coast',
+            articleIds: ['a1'],
+            articles: [
+              {
+                id: 'a1',
+                title: 'Storm makes landfall',
+                description: 'EXCERPT',
+                url: 'https://example.com/a1',
+                urlToImage: '',
+                publishedAt: '2026-12-30T10:00:00.000Z',
+                source: { name: 'Reuters', url: '' },
+                category: 'World News',
+              },
+            ],
+          },
+        ],
+        unclusteredArticles: [{ id: 'u1', title: 'UNSHOWN' }],
+        rateLimitMessage: null,
         topics: [],
-        lastUpdated,
+        lastUpdated: '2026-12-30T11:00:00.000Z',
       } as any,
       degraded: false,
     })
 
     const response = await GET()
-    const body = await response.json()
+    const text = await response.text()
+    const body = JSON.parse(text)
 
     expect(response.status).toBe(200)
-    expect(body.storyClusters).toEqual([{ id: 'st-1' }])
-    expect(body.fromCache).toBe(true)
-    expect(body.cacheAge).toBe(30)
+    expect(body.stories.map((s: any) => s.id)).toEqual(['st-1'])
+    expect(body.lastUpdated).toBe('2026-12-30T11:00:00.000Z')
+    expect(text).not.toMatch(/EXCERPT|UNSHOWN/)
     expect(response.headers.get('Cache-Control')).toBe(OK_CACHE_CONTROL)
   })
 

@@ -1,10 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
-import { HomepageData as BaseHomepageData } from '@/lib/homepage/types'
+import type { FrontPage } from '@/lib/homepage/frontPage'
 
-export interface HomepageData extends BaseHomepageData {
-  fromCache: boolean
-  cacheAge?: number
-}
+/** A copy older than this is refreshed when the page opens, and while it stays open. */
+export const FRONT_PAGE_FRESH_MS = 10 * 60 * 1000
 
 /** Longest wait between retries a 503's Retry-After can ask for. */
 export const MAX_RETRY_AFTER_MS = 15_000
@@ -30,66 +28,28 @@ export function parseRetryAfter(value: string | null): number | undefined {
   return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS)
 }
 
-export function useHomepageData(initialData?: HomepageData) {
+export function useHomepageData(initial?: FrontPage) {
   return useQuery({
     queryKey: ['homepage-data'],
-    queryFn: async (): Promise<HomepageData> => {
-      console.log('🔄 Fetching homepage data from API...')
-
+    queryFn: async (): Promise<FrontPage> => {
       const response = await fetch('/api/homepage')
-
       if (!response.ok) {
         throw new HomepageFetchError(
           response.status,
           parseRetryAfter(response.headers.get('Retry-After'))
         )
       }
-
-      const data = await response.json()
-      console.log(
-        `✅ Homepage data fetched (fromCache: ${data.fromCache}, cacheAge: ${data.cacheAge}min)`
-      )
-
-      return data
+      return response.json()
     },
-
-    // Use initial data from SSR if available
-    ...(initialData && { initialData, initialDataUpdatedAt: Date.now() }),
-
-    // Cache for 10 minutes, but show stale data immediately
-    staleTime: 10 * 60 * 1000, // 10 minutes - data is fresh for 10 min
-    gcTime: 60 * 60 * 1000, // 1 hour - keep in memory for 1 hour
-
-    // Show cached data first, only refetch if stale
-    // refetchOnMount: true, // Only refetch if data is stale
-    refetchOnWindowFocus: false, // Don't refetch on window focus to avoid constant updates
-    refetchOnReconnect: true, // Refresh when internet reconnects
-    // Custom background refetch logic based on data age
-    refetchInterval: (query) => {
-      const data = query.state.data
-      if (!data?.lastUpdated) return false
-
-      const lastUpdate = new Date(data.lastUpdated)
-      const hoursSinceUpdate = (Date.now() - lastUpdate.getTime()) / (1000 * 60 * 60)
-
-      // If data is older than 12 hours, check every 30 minutes for updates
-      if (hoursSinceUpdate > 12) {
-        console.log(`📅 Data is ${hoursSinceUpdate.toFixed(1)} hours old, polling for updates`)
-        return 30 * 60 * 1000 // 30 minutes
-      }
-
-      // If data is older than 6 hours, check every hour
-      if (hoursSinceUpdate > 6) {
-        console.log(`📅 Data is ${hoursSinceUpdate.toFixed(1)} hours old, checking occasionally`)
-        return 60 * 60 * 1000 // 1 hour
-      }
-
-      // Data is fresh, no need to poll
-      return false
-    },
+    // The prebuilt page can be hours old after a quiet spell: dating it by when
+    // it was built is what makes an old one refresh on open.
+    ...(initial && { initialData: initial, initialDataUpdatedAt: initial.generatedAt }),
+    staleTime: FRONT_PAGE_FRESH_MS,
+    refetchInterval: FRONT_PAGE_FRESH_MS,
+    refetchOnWindowFocus: true,
 
     // The provider's default notifies only on data/error/isLoading, which would
-    // hide the not-ready line (failureReason) and the refetch indicator.
+    // hide the not-ready line (failureReason) and whether a refresh is running.
     notifyOnChangeProps: ['data', 'error', 'isLoading', 'isFetching', 'failureReason'],
     retry: homepageRetry,
     retryDelay: homepageRetryDelay,

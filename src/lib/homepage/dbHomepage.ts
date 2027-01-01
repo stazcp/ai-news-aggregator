@@ -1,11 +1,12 @@
 import { unstable_cache } from 'next/cache'
 import { getSql } from '../evidence/db'
 import { HOMEPAGE_CACHE_TAG } from './cacheTag'
-import { getCachedData, setCachedData, setCachedSummaryIfAbsent } from '../cache'
+import { getCachedData, getDurableData, setCachedData, setCachedSummaryIfAbsent } from '../cache'
 import { buildCategorySummaryPayload, filterByTopic, getCacheTtl, topicForCategory } from '../utils'
 import { getSummaryCacheKey, shouldPersistSummaryToCache } from '../ai/summaryCache'
 import { TOPIC_KEYWORDS, matchesTopic } from '../topics'
 import { linkRelatedClusters } from '../clustering/textCluster'
+import { PHOTO_VERDICTS_KEY } from '../images/photoVerdict'
 import type { HomepageData } from './types'
 import { Article, StoryCluster } from '@/types'
 import { readStoredMediaFields } from '../youtube/constants'
@@ -201,8 +202,40 @@ export function pickDailyDigest(digests: DigestRow[], todayUtc: string): string 
 }
 
 /**
- * Seeds the summary cache CategorySummary reads through /api/summarize so persisted
- * digests render without a Groq call. Replicates the exact payload id the client
+ * One digest per UI label. Several categories can resolve to one topic
+ * ('World' and 'World News'), so the pick is deterministic: today's digest
+ * beats yesterday's, then the exact topic name wins, then alphabetical order.
+ */
+function digestsByLabel(digests: DigestRow[], todayUtc: string): Map<string, DigestRow> {
+  const isToday = (row: DigestRow) => toUtcDateString(row.digest_date) === todayUtc
+  const byLabel = new Map<string, DigestRow>()
+  for (const row of [...digests].sort((a, b) => a.category.localeCompare(b.category))) {
+    const { label } = resolveDigestTopic(row.category)
+    const existing = byLabel.get(label)
+    if (!existing) byLabel.set(label, row)
+    else if (isToday(row) && !isToday(existing)) byLabel.set(label, row)
+    else if (row.category === label && isToday(row) === isToday(existing)) byLabel.set(label, row)
+  }
+  return byLabel
+}
+
+const digestText = (row: DigestRow): string =>
+  typeof row.digest === 'string' ? row.digest : JSON.stringify(row.digest)
+
+/** Usable stored digests by UI topic, so opening a topic needs no request. */
+export function pickTopicDigests(digests: DigestRow[], todayUtc: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [label, row] of digestsByLabel(digests, todayUtc)) {
+    if (resolveDigestTopic(row.category).isTrending) continue
+    const text = digestText(row)
+    if (shouldPersistSummaryToCache(text)) out[label] = text
+  }
+  return out
+}
+
+/**
+ * Seeds the summary cache /api/summarize reads, so persisted digests are
+ * served without a Groq call. Uses the payload id resolveCategorySource
  * computes (buildCategorySummaryPayload over the same clusters and options).
  */
 async function seedCategoryDigestCaches(
@@ -211,21 +244,7 @@ async function seedCategoryDigestCaches(
   todayUtc: string
 ): Promise<void> {
   const ttl = getCacheTtl()
-  // Several categories can resolve to one topic ('World' and 'World News'),
-  // and they would compute the same cache key. Pick deterministically —
-  // exact topic name first, then alphabetical — instead of letting unordered
-  // DB rows decide which digest occupies the key for the whole TTL.
-  const isToday = (row: DigestRow) => toUtcDateString(row.digest_date) === todayUtc
-  const byLabel = new Map<string, DigestRow>()
-  for (const row of [...digests].sort((a, b) => a.category.localeCompare(b.category))) {
-    const { label } = resolveDigestTopic(row.category)
-    const existing = byLabel.get(label)
-    // Today's digest always beats yesterday's; only then does the exact topic
-    // name win, so an alias category can't seed a stale day under the key.
-    if (!existing) byLabel.set(label, row)
-    else if (isToday(row) && !isToday(existing)) byLabel.set(label, row)
-    else if (row.category === label && isToday(row) === isToday(existing)) byLabel.set(label, row)
-  }
+  const byLabel = digestsByLabel(digests, todayUtc)
   // First digest per key wins, as in the label loop's order
   const seeds = new Map<string, string>()
   for (const row of byLabel.values()) {
@@ -233,17 +252,17 @@ async function seedCategoryDigestCaches(
     const clusters = isTrending
       ? storyClusters
       : filterByTopic(storyClusters, [], label).clusters
-    // Must mirror CategorySummary's buildCategorySummaryPayload options exactly
+    // Must mirror summarySources' CATEGORY_PAYLOAD_OPTIONS exactly
     const payload = buildCategorySummaryPayload(label, clusters, [], {
       maxClusters: 4,
       maxArticlesPerCluster: 2,
       maxStandaloneArticles: 0,
     })
     if (!payload) continue
-    const digestText = typeof row.digest === 'string' ? row.digest : JSON.stringify(row.digest)
-    if (!shouldPersistSummaryToCache(digestText)) continue
+    const text = digestText(row)
+    if (!shouldPersistSummaryToCache(text)) continue
     const key = getSummaryCacheKey('category', payload.id)
-    if (!seeds.has(key)) seeds.set(key, digestText)
+    if (!seeds.has(key)) seeds.set(key, text)
   }
   // Never clobber a live summary at a key: seeding runs on every memo miss
   // (~5 min), and an on-demand summary there is at least as fresh. One
@@ -251,6 +270,17 @@ async function seedCategoryDigestCaches(
   await Promise.all(
     [...seeds].map(([key, text]) => setCachedSummaryIfAbsent(key, text, ttl))
   )
+}
+
+/** The pictures work without these, so a failed read is not an error. */
+async function readPhotoVerdicts(): Promise<HomepageData['photoVerdicts']> {
+  try {
+    const stored = (await getDurableData(PHOTO_VERDICTS_KEY)) as HomepageData['photoVerdicts'] | null
+    return stored ?? undefined
+  } catch (error) {
+    console.warn('⚠️ Photo verdicts unavailable:', error)
+    return undefined
+  }
 }
 
 /**
@@ -401,6 +431,8 @@ export async function getHomepageDataFromDb(): Promise<HomepageData | null> {
     topics: mapTrendingTopics(entityRows),
     lastUpdated: clusterAnchor,
     dailyDigest: pickDailyDigest(latestDigests, dataDayUtc),
+    topicDigests: pickTopicDigests(latestDigests, dataDayUtc),
+    photoVerdicts: await readPhotoVerdicts(),
   }
 
   try {
