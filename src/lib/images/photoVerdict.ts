@@ -7,6 +7,8 @@
 export type PhotoVerdict = 'ok' | 'small' | 'blurry' | 'logo'
 
 /** Narrower than this, a picture looks soft once it fills a tile. */
+/** Narrower is an icon or a tracking pixel, never shown. */
+export const ICON_WIDTH = 120
 export const SMALL_WIDTH = 480
 
 /** Where the ingest job leaves its verdicts, by picture address, for the site to read. */

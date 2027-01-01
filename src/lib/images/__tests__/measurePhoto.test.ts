@@ -23,6 +23,11 @@ describe('measurePhoto', () => {
     expect(await measurePhoto(await photo(300, 200).jpeg().toBuffer())).toBe('small')
   })
 
+  it('takes an icon or a tracking pixel for a logo, so it is never shown', async () => {
+    expect(await measurePhoto(await photo(48, 48).png().toBuffer())).toBe('logo')
+    expect(await measurePhoto(await photo(1, 1).png().toBuffer())).toBe('logo')
+  })
+
   it('finds a tiny one that was blown up', async () => {
     const tiny = await photo(24, 16).png().toBuffer()
     expect(await measurePhoto(await sharp(tiny).resize(900, 600).jpeg().toBuffer())).toBe('blurry')

@@ -1,5 +1,5 @@
 import sharp from 'sharp'
-import { SMALL_WIDTH, type PhotoVerdict } from './photoVerdict'
+import { ICON_WIDTH, SMALL_WIDTH, type PhotoVerdict } from './photoVerdict'
 
 const MEASURED_SIZE = 512
 const GRID = 8
@@ -46,6 +46,7 @@ function flatness(rgb: Uint8Array): number {
 export async function measurePhoto(bytes: Uint8Array): Promise<PhotoVerdict> {
   const image = sharp(bytes).flatten({ background: '#fff' })
   const { width = 0 } = await image.metadata()
+  if (width < ICON_WIDTH) return 'logo'
   const [grey, colours] = await Promise.all([
     image
       .clone()

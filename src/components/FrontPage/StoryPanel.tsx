@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FrontPageReport, FrontPageStory } from '@/lib/homepage/frontPage'
 import { plural } from '@/lib/utils'
 import { Photo, Print, useStoryPhoto } from './StoryImage'
-import { FacingPosters, Sides, sidesOf } from './StoryParts'
+import { Sides } from './StoryParts'
 import { TimeAgo } from './time'
 
 const OUTLETS_SHOWN = 8
@@ -40,7 +40,6 @@ function StoryBody({
   const shown = showAll ? groups : groups.slice(0, OUTLETS_SHOWN)
   const summary = story.summary || story.short
   const { photo, onError } = useStoryPhoto(story.images)
-  const facing = photo ? [] : sidesOf(story).map(({ report }) => report)
   return (
     <>
       {photo && !photo.small ? (
@@ -62,10 +61,6 @@ function StoryBody({
       ) : photo ? (
         <div className="px-6 pt-7 sm:px-9">
           <Print url={photo.url} onError={onError} className="w-52" />
-        </div>
-      ) : facing.length === 2 ? (
-        <div aria-hidden className="grid h-[26rem] grid-rows-2">
-          <FacingPosters reports={facing} />
         </div>
       ) : (
         <div className="h-10" />

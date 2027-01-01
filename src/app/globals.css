@@ -103,7 +103,8 @@
 
 /* Makes white words readable on any picture. */
 @utility shade {
-  background: linear-gradient(to top, rgb(0 0 0 / 0.92), rgb(0 0 0 / 0.78) 55%, transparent);
+  /* Dark enough by the end of the smallest padding above the words, 4rem. */
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.72) 4rem, rgb(0 0 0 / 0.9));
 }
 
 /* A quiet pattern for a tile with no picture, like ranges on a scope. */

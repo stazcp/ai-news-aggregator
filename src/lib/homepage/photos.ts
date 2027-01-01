@@ -1,6 +1,6 @@
 import type { Article, StoryCluster } from '@/types'
 import { inferImageDimsFromUrl } from '@/lib/images/imageProviders'
-import { SMALL_WIDTH, type PhotoVerdict } from '@/lib/images/photoVerdict'
+import { ICON_WIDTH, SMALL_WIDTH, type PhotoVerdict } from '@/lib/images/photoVerdict'
 import { outletOf } from './outletName'
 import { webHost } from './webHost'
 
@@ -14,8 +14,6 @@ export interface FrontPageImage {
 
 // Refuses the image optimizer's requests, so every picture would load as a gap.
 const UNFETCHABLE_IMAGE_HOSTS = new Set(['cdnph.upi.com'])
-/** Narrower is an icon. */
-const MIN_WIDTH = 120
 
 /** YouTube's default thumbnail has black bars above and below; this size has none. */
 const withoutBars = (url: string) =>
@@ -34,21 +32,22 @@ export function photoCandidates(cluster: StoryCluster): Candidate[] {
   for (const article of cluster.articles ?? []) {
     if (article.urlToImage && !byUrl.has(article.urlToImage)) byUrl.set(article.urlToImage, article)
   }
-  const out: Candidate[] = []
+  const out = new Map<string, Candidate>()
   for (const original of new Set([...(cluster.imageUrls ?? []), ...byUrl.keys()])) {
     const host = webHost(original)
     if (!host || host === 'placehold.co' || UNFETCHABLE_IMAGE_HOSTS.has(host)) continue
     const article = byUrl.get(original)
     const url = withoutBars(original)
     const width = url !== original ? 320 : article?.imageWidth || inferImageDimsFromUrl(url).width
-    if (width && width < MIN_WIDTH) continue
-    out.push({
+    if (width && width < ICON_WIDTH) continue
+    if (out.has(url)) continue
+    out.set(url, {
       url,
       width,
       ...(article && { outlet: outletOf(article).name }),
     })
   }
-  return out
+  return [...out.values()]
 }
 
 /**

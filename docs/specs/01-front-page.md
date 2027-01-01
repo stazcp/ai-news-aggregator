@@ -87,7 +87,7 @@ Permanent story pages, bias labels, accounts, search, changes to how stories are
 
 - Unit tests pass. New tests cover the slim shape, topic order, the refresh rule, photo choice and fallback, and themes.
 - Live: the first byte arrives in under 1 s with no warm-up in at least 9 of 10 spaced requests, and the response is served from the cache.
-- Live: compressed page under 120 KB.
+- Live: page under 120 KB as a browser receives it (Brotli).
 - Opening every topic and a story makes no request to `/api/summarize` when a stored text exists.
 - Keyboard only: open a story, move through it, close it, and focus returns to where it was.
 - Screenshots at 390 px and 1440 px in each theme, and with every photo failing.

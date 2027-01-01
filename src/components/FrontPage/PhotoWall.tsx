@@ -28,7 +28,12 @@ function Tile({
   const outlets = plural(story.outletCount, 'outlet')
   return (
     <li
-      className={cn('relative', wide ? 'col-span-2 aspect-[16/11] lg:aspect-auto' : 'aspect-[4/5]')}
+      className={cn(
+        'relative',
+        wide
+          ? 'col-span-2 aspect-[16/11] lg:aspect-auto lg:before:block lg:before:pt-[60%]'
+          : 'aspect-[4/5]'
+      )}
     >
       <StoryLink
         story={story}
@@ -51,7 +56,9 @@ function Tile({
               <span
                 className={cn(
                   'display mt-0.5 underline-offset-4 group-hover:underline',
-                  wide ? 'line-clamp-5 text-2xl' : 'line-clamp-7 text-base min-[360px]:text-lg sm:text-xl'
+                  wide
+                    ? 'line-clamp-5 text-2xl'
+                    : 'line-clamp-7 text-base min-[360px]:text-lg sm:text-xl'
                 )}
               >
                 {wide ? story.title : brief}
@@ -91,8 +98,8 @@ export default function PhotoWall({
   stories: FrontPageStory[]
   openStory: (id: string) => void
 }) {
-  // An odd one out in a row of two is widened to fill it
-  const alone = [1, 3].includes(stories.length % WIDE_EVERY) ? stories.length - 1 : -1
+  // On a phone, a last tile with no neighbour is widened to fill its row
+  const alone = [2, 4].includes(stories.length % WIDE_EVERY) ? stories.length - 1 : -1
   return (
     <ul aria-label={label} className="lg:gutter grid grid-cols-2 gap-[3px] lg:grid-cols-4">
       {stories.map((story, i) => (

@@ -48,7 +48,6 @@ function page(stories: FrontPageStory[], extra: Partial<FrontPage> = {}): FrontP
       name,
       storyIds: stories.filter((s) => s.topic === name).map((s) => s.id),
     })),
-    reportCount: stories.length * 2,
     outletCount: 2,
     lastUpdated: '2026-12-30T11:00:00.000Z',
     generatedAt: Date.now(),
@@ -196,7 +195,11 @@ function swipeTo(index: number) {
   const rail = screen.getAllByRole('list').find((el) => el.className.includes('snap-x'))!
   Object.defineProperty(rail, 'clientWidth', { value: 400, configurable: true })
   rail.scrollLeft = index * 400
+  rail.scrollTo = (({ left }: ScrollToOptions) => {
+    rail.scrollLeft = left!
+  }) as typeof rail.scrollTo
   fireEvent.scroll(rail)
+  return rail
 }
 const allOutlets = () => screen.getByRole('link', { name: 'Summary and all 2 outlets' })
 
@@ -312,6 +315,15 @@ describe('refreshing', () => {
     swipeTo(2)
     fireEvent.click(await screen.findByRole('button', { name: 'Show new stories' }))
     expect(onScreen('Headline 99')).toBe(true)
+  })
+
+  it('brings the swipe area back to the first story, also when the same ones are on top', async () => {
+    mockFetch.mockResolvedValue(json(page(stories, { lastUpdated: '2026-12-30T17:00:00.000Z' })))
+    show(page([...stories, story(9, 'World')], { generatedAt: Date.now() - 3 * HOUR }))
+    const rail = swipeTo(2)
+    fireEvent.click(await screen.findByRole('button', { name: 'Show new stories' }))
+    expect(rail.scrollLeft).toBe(0)
+    expect(allOutlets().getAttribute('href')).toBe('/?story=st-1')
   })
 
   it('opens a linked story that only the newer copy has', async () => {

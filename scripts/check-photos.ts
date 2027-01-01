@@ -12,6 +12,8 @@ import { PHOTO_VERDICTS_KEY, type PhotoVerdict } from '@/lib/images/photoVerdict
 const PER_STORY = 8
 const AT_ONCE = 8
 const TIMEOUT_MS = 10_000
+/** Under the workflow step's limit, so what was measured is always stored. */
+const STOP_AFTER_MS = 4 * 60_000
 const MAX_BYTES = 15_000_000
 
 async function download(url: string): Promise<Uint8Array> {
@@ -45,10 +47,11 @@ async function main() {
   const verdicts = Object.fromEntries(Object.entries(before).filter(([url]) => urls.has(url)))
   const queue = [...urls].filter((url) => !(url in verdicts))
   const toCheck = queue.length
+  const stopAt = Date.now() + STOP_AFTER_MS
   let failed = 0
   await Promise.all(
     Array.from({ length: AT_ONCE }, async () => {
-      for (let url = queue.pop(); url; url = queue.pop()) {
+      for (let url = queue.pop(); url && Date.now() < stopAt; url = queue.pop()) {
         try {
           verdicts[url] = await measurePhoto(await download(url))
         } catch {

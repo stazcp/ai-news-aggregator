@@ -120,7 +120,10 @@ export default function FrontPageClient({ initial }: { initial?: FrontPage }) {
           covers the last two days and is updated every few hours.
         </p>
         <p className="mt-3">
-          <Link href="/channels" className="underline underline-offset-2 hover:text-foreground">
+          <Link
+            href="/channels"
+            className="inline-flex min-h-11 items-center underline underline-offset-2 hover:text-foreground"
+          >
             YouTube channels
           </Link>
         </p>

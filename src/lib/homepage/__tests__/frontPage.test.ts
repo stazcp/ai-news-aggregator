@@ -53,7 +53,7 @@ describe('toFrontPage', () => {
     expect(story.outletCount).toBe(2)
     expect(story.reports.map((r) => r.at.slice(11, 13))).toEqual(['10', '09', '08'])
     expect(story.updatedAt).toBe('2026-12-30T10:00:00.000Z')
-    expect(page).toMatchObject({ reportCount: 3, outletCount: 2 })
+    expect(page.outletCount).toBe(2)
   })
 
   it('sends no excerpt and no unshown article', () => {
@@ -149,6 +149,14 @@ describe('toFrontPage', () => {
       ])
     })
 
+    it('lists a video thumbnail that came in two sizes once', () => {
+      const thumb = (size: string) => `https://i.ytimg.com/vi/abc/${size}.jpg`
+      const articles = ['hqdefault', 'mqdefault'].map((size) =>
+        article('BBC News', 'World', { urlToImage: thumb(size) })
+      )
+      expect(images(articles).map((i) => i.url)).toEqual([thumb('mqdefault')])
+    })
+
     it('goes by the measured size over the one the feed gives', () => {
       const narrow = [from('UPI', 'x', { imageWidth: 300 })]
       expect(images(narrow)[0].small).toBe(true)
@@ -191,6 +199,15 @@ describe('toFrontPage', () => {
         ['BBC News', 'bbc'],
         ['CNBC', 'cnbc'],
       ])
+    })
+
+    it("uses an outlet's best picture when it sent several", () => {
+      const story = only([
+        titled('BBC News', 'Snap settles teen addiction claims for $350 million', 'best'),
+        titled('BBC News', 'Snap settles teen addiction claims for $350 million', 'second'),
+        titled('CNBC', 'Snap shares fall after $350 million teen settlement', 'cnbc'),
+      ])
+      expect(story.sides.map((s) => s.image)).toContain('https://img.example.com/best.jpg')
     })
 
     it('shows no picture when only one outlet sent one', () => {

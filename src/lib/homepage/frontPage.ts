@@ -65,7 +65,6 @@ export interface FrontPage {
   stories: FrontPageStory[]
   topics: FrontPageTopic[]
   digest?: CategoryDigest
-  reportCount: number
   outletCount: number
   /** The newest story's time. */
   lastUpdated: string
@@ -128,7 +127,11 @@ function genericPhotos(clusters: StoryCluster[]): Set<string> {
 
 /** The comparison, between outlets that sent a picture where two of them differ enough. */
 function pickSides(story: FrontPageStory, photos: FrontPageImage[]): FrontPageSide[] {
-  const byOutlet = new Map(photos.filter((p) => !p.small).map((p) => [p.outlet, p.url]))
+  const byOutlet = new Map<string | undefined, string>()
+  for (const { outlet, url, small } of photos) {
+    // Best first, so an outlet's first is the one to keep
+    if (!small && !byOutlet.has(outlet)) byOutlet.set(outlet, url)
+  }
   const pair = (reports: FrontPageReport[]) => contrastingHeadlines({ ...story, reports }, 2)
   const pictured = pair(story.reports.filter((r) => byOutlet.has(r.outlet)))
   const withPhotos = pictured.length === 2
@@ -227,7 +230,6 @@ export function toFrontPage(data: HomepageData, now = Date.now()): FrontPage {
     stories,
     topics,
     ...(digest && { digest }),
-    reportCount: reportsIn(stories),
     outletCount: outlets.size,
     lastUpdated: data.lastUpdated,
     generatedAt: now,

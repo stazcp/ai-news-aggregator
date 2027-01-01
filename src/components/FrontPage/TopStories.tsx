@@ -1,7 +1,7 @@
 'use client'
 
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import type { FrontPageStory } from '@/lib/homepage/frontPage'
 import { cn, plural } from '@/lib/utils'
 import { Photo, Print, useStoryPhoto } from './StoryImage'
@@ -39,18 +39,21 @@ function Slide({
   return (
     <li
       aria-label={`${position + 1} of ${count}`}
-      className="relative flex w-full shrink-0 snap-start snap-always flex-col overflow-hidden bg-card"
+      className="relative flex w-full shrink-0 snap-start snap-always flex-col overflow-hidden bg-card isolate"
     >
       {photo && !photo.small ? (
         <>
-          <Photo
-            url={photo.url}
-            sizes={SIZES}
-            onError={onError}
-            priority={first}
-            eager={position === 1}
-          />
-          <div className="shade relative mt-auto px-4 pt-24 pb-5 text-white sm:px-7 sm:pb-7">
+          {/* Behind the words without positioning them, so that the link covers the slide */}
+          <div className="absolute inset-0 -z-1">
+            <Photo
+              url={photo.url}
+              sizes={SIZES}
+              onError={onError}
+              priority={first}
+              eager={position === 1}
+            />
+          </div>
+          <div className="shade mt-auto px-4 pt-24 pb-5 text-white sm:px-7 sm:pb-7">
             {outlets}
             <h2 className="display mt-1 text-[1.9rem] text-balance sm:text-5xl">
               {link(story.title)}
@@ -98,7 +101,7 @@ function Slide({
 }
 
 const arrowClass =
-  'absolute top-1/2 z-2 hidden size-12 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white hover:bg-black disabled:hidden sm:flex'
+  'absolute top-4 z-2 hidden size-12 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white hover:bg-black aria-disabled:opacity-40 sm:flex'
 
 /** The day's main stories, a screen each, and how two outlets put the one showing. */
 export default function TopStories({
@@ -118,26 +121,41 @@ export default function TopStories({
     stories.findIndex((s) => s.id === chosenId)
   )
   const story = stories[at]
-  const ids = stories.map((s) => s.id).join()
 
-  // Other stories took these places: show the one that is meant to be showing
-  const atRef = useRef(at)
-  atRef.current = at
-  useEffect(() => {
-    const rail = railRef.current
-    if (rail) rail.scrollLeft = atRef.current * rail.clientWidth
-  }, [ids])
+  /** The slide the rail is at, as far as it has told. */
+  const shownRef = useRef(0)
+  const aimRef = useRef({ to: 0, time: 0 })
 
-  const onScroll = () => {
+  const followRail = () => {
     const rail = railRef.current
     if (!rail?.clientWidth) return
     const now = Math.round(rail.scrollLeft / rail.clientWidth)
+    shownRef.current = now
     // Back at the first is where the page began: nothing chosen
     if (now !== at && stories[now]) chooseStory(now === 0 ? '' : stories[now].id)
   }
-  const go = (to: number) => {
+  const followRailRef = useRef(followRail)
+  followRailRef.current = followRail
+
+  // The page can be swiped before this code runs: keep the reader's place
+  useLayoutEffect(() => followRailRef.current(), [])
+
+  // The story showing moved or was reset without the rail: bring the rail along
+  useLayoutEffect(() => {
     const rail = railRef.current
-    rail?.scrollTo({ left: to * rail.clientWidth })
+    if (!rail || shownRef.current === at) return
+    shownRef.current = at
+    rail.scrollTo?.({ left: at * rail.clientWidth, behavior: 'instant' })
+  }, [at])
+
+  const go = (step: number) => {
+    const rail = railRef.current
+    if (!rail) return
+    // A second press while the rail still moves goes one further
+    const from = Date.now() - aimRef.current.time < 600 ? aimRef.current.to : at
+    const to = Math.min(stories.length - 1, Math.max(0, from + step))
+    aimRef.current = { to, time: Date.now() }
+    rail.scrollTo({ left: to * rail.clientWidth })
   }
 
   return (
@@ -149,7 +167,7 @@ export default function TopStories({
         <div className="relative">
           <ul
             ref={railRef}
-            onScroll={onScroll}
+            onScroll={followRail}
             className="no-scrollbar flex h-[clamp(25rem,62svh,36rem)] snap-x snap-mandatory overflow-x-auto overscroll-x-contain motion-safe:scroll-smooth"
           >
             {stories.map((s, i) => (
@@ -165,18 +183,18 @@ export default function TopStories({
           <button
             type="button"
             aria-label="Previous story"
-            disabled={at === 0}
-            onClick={() => go(at - 1)}
-            className={cn(arrowClass, 'left-3')}
+            aria-disabled={at === 0}
+            onClick={() => go(-1)}
+            className={cn(arrowClass, 'right-18')}
           >
             <ChevronLeft aria-hidden />
           </button>
           <button
             type="button"
             aria-label="Next story"
-            disabled={at === stories.length - 1}
-            onClick={() => go(at + 1)}
-            className={cn(arrowClass, 'right-3')}
+            aria-disabled={at === stories.length - 1}
+            onClick={() => go(1)}
+            className={cn(arrowClass, 'right-4')}
           >
             <ChevronRight aria-hidden />
           </button>
